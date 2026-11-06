@@ -173,7 +173,9 @@ async function browser(t, { mode = 'fullscreen', mini = false } = {}) {
   let cleanup
   const ctx = {
     effect: callback => { cleanup = callback() },
-    connection: { rpc: { call: async (_channel, endpoint, payload, abort) => {
+    connection: { rpc: { call: async (channel, endpoint, payload, abort) => {
+      if (channel !== '/api' || !endpoint.startsWith('open-island-dsh/')) throw new Error('Unsupported physical RPC route')
+      endpoint = endpoint.slice('open-island-dsh/'.length)
       if (endpoint === 'ack') {
         ack.push(payload)
         return { ok: true, value: { ok: true } }

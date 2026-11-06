@@ -96,7 +96,7 @@ The listener is unreferenced so it cannot keep a CLI process alive. Disposal clo
 
 ### Browser routing
 
-The relay uses existing authenticated Connection RPC at `/open-island-dsh`, with endpoints `poll`, `ack`, and `leave`. It does not create another HTTP server. The host accepts only the existing browser owner Peer, not authenticated API principals. Acknowledgements must match the current random request ID and selected client ID.
+The relay intercepts only its `open-island-dsh/poll`, `open-island-dsh/ack`, and `open-island-dsh/leave` endpoints on the existing authenticated `/api` Connection channel. Both browser calls and host registration use that shared physical transport, not a separate logical channel that the Web carrier does not mount. It does not create another HTTP server. The host accepts only the existing browser owner Peer, not authenticated API principals. Acknowledgements must match the current random request ID and selected client ID.
 
 Only standalone, fullscreen, or minimal-ui display modes register. Fullscreen is necessary because DSH's shipped manifest requests it. Mini windows, mini previews, and standard browser display mode are excluded. Browser display-mode APIs cannot attest installed application identity, so native installed-app matching and activation remain necessary.
 

@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
   factory: () => {
     const name = 'open-island-dsh'
     const inject = ['connection', 'sessions', 'uiWorkspace', 'conversation']
-    const channel = '/open-island-dsh'
+    const channel = '/api'
 
     function apply(ctx) {
       ctx.effect(() => {
@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
         const focused = () => document.visibilityState === 'visible' && document.hasFocus()
         const selected = id => (ctx.sessions.retainInfo(id).getSnapshot().retainedBy.mainView ?? 0) > 0
         const call = async (endpoint, payload, signal = lifetime.signal) => {
-          const result = await ctx.connection.rpc.call(channel, endpoint, { client_id: clientId, ...payload }, signal)
+          const result = await ctx.connection.rpc.call(channel, `open-island-dsh/${endpoint}`, { client_id: clientId, ...payload }, signal)
           if (!result.ok || result.value?.ok !== true) throw new Error('focus relay unavailable')
           return result.value
         }

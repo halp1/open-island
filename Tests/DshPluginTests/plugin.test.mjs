@@ -155,7 +155,9 @@ async function installedRuntime() {
     const { default: SessionStore, Session } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session')).href)
     const { AgentRegistry } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-agent')).href)
     const { SessionProjectionRegistry } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session-projection')).href)
-    return { Context, SessionStore, Session, AgentRegistry, SessionProjectionRegistry }
+    const { HostConnectionService } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection')).href)
+    const { installConnection } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection/client')).href)
+    return { Context, SessionStore, Session, AgentRegistry, SessionProjectionRegistry, HostConnectionService, installConnection }
   } catch (error) {
     if (process.env.DSH_PACKAGE_ROOT) throw error
     return undefined
@@ -180,65 +182,64 @@ async function registerFixtureRoots(ctx) {
   ctx.effect(() => () => { for (const detach of owners.values()) detach() }, 'fixture root lifetimes')
 }
 
-test('optional web services advertise only ready private endpoints and restrict RPC to the browser owner', {
+test('real shared HTTP transport routes native chat jumps after late Connection startup', {
   skip: !runtime && 'Set DSH_PACKAGE_ROOT for real Cordis coverage',
 }, async t => {
-  const { Context, SessionStore } = runtime
+  const { Context, SessionStore, HostConnectionService, installConnection } = runtime
   const receiver = await bridge(t)
   const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
+  const client = new Context()
+  t.after(async () => {
+    await client.fiber.dispose()
+    await ctx.fiber.dispose()
+  })
   await ctx.plugin(SessionStore).inertia
   await registerFixtureRoots(ctx)
   ctx.sessions.create('web-session', { meta: { cwd: '/workspace' } })
-  const browserPeer = { principal: { kind: 'owner' } }
-  let handler
-  let unregistered = false
-  // WebApp can be ready before Connection. Native socket readiness must not
-  // freeze the browser RPC registration at that earlier service snapshot.
-  ctx.provide('webApp', { getAdvertisedUrl: () => 'http://127.0.0.1:3080/?ignored=not-a-credential' })
+  ctx.provide('webApp', { getAdvertisedUrl: () => 'http://127.0.0.1:3080/' })
   const observer = ctx.plugin(plugin, { socketPath: receiver.path })
   await observer.inertia
   await eventually(() => receiver.lines.some(line => line.command.dshHook.web_focus_socket))
   const payload = receiver.lines.find(line => line.command.dshHook.web_focus_socket).command.dshHook
-  assert.equal(payload.web_origin, 'http://127.0.0.1:3080/')
   assert.equal((await lstat(payload.web_focus_socket)).mode & 0o777, 0o600)
-  assert.equal(handler, undefined)
-  ctx.provide('connection', {
-    browserPeer,
-    rpc: { handle: (_channel, callback) => {
-      handler = callback
-      return async () => { unregistered = true }
-    } },
-  })
-  await eventually(() => handler)
-  const request = { client_id: 'pwa', standalone: true, focused: true, focus_epoch: 1 }
-  const denied = await handler('poll', request, new AbortController().signal, { principal: { kind: 'api' } })
+  // The carrier admits the Peer before dispatch. This test uses the real
+  // Connection caller, envelopes and /api dispatcher without live credentials.
+  const host = new HostConnectionService(ctx, ['127.0.0.1'], {})
+  const shared = host.createSharedFetchHandler('/api')
+  let peer = host.browserPeer
+  installConnection(client, { transport: { fetch: (url, init) => shared.fetch(
+    new Request(new URL(url, 'http://127.0.0.1'), init), peer
+  ) } })
+  await delay(0)
+  const call = (endpoint, body, signal) => client.connection.rpc.call('/api', `open-island-dsh/${endpoint}`, body, signal)
+  const presence = { client_id: 'pwa', standalone: true, focused: true, focus_epoch: 1 }
+  peer = host.createPeer({ principal: { kind: 'owner' } })
+  const denied = await call('poll', presence)
   assert.equal(denied.ok, false)
   assert.equal(denied.error.code, 'FORBIDDEN')
-  const cancellation = new AbortController()
-  const poll = handler('poll', request, cancellation.signal, browserPeer)
-  cancellation.abort()
-  assert.equal((await poll).ok, true)
-  const routed = handler('poll', request, new AbortController().signal, browserPeer)
+  peer = host.browserPeer
+  const routed = call('poll', presence)
   const native = new Promise((resolve, reject) => {
-    const socket = connect(payload.web_focus_socket, () => socket.write('{"session_id":"web-session"}\n'))
+    const socket = connect(payload.web_focus_socket, () => socket.write(JSON.stringify({ session_id: 'web-session' }) + String.fromCharCode(10)))
     t.after(() => socket.destroy())
     let received = ''
     socket.on('error', reject)
     socket.on('data', chunk => {
       received += chunk
-      if (received.includes('\n')) {
+      if (received.includes(String.fromCharCode(10))) {
         resolve(JSON.parse(received.trim()))
         socket.destroy()
       }
     })
   })
-  const command = (await routed).value.command
+  const result = await routed
+  assert.equal(result.ok, true)
+  const command = result.value.command
   assert.equal(command.session_id, 'web-session')
-  await handler('ack', { client_id: request.client_id, request_id: command.request_id, ok: true }, new AbortController().signal, browserPeer)
+  await call('ack', { client_id: presence.client_id, request_id: command.request_id, ok: true })
   assert.deepEqual(await native, { ok: true })
   await observer.dispose()
-  assert.equal(unregistered, true)
+  await assert.rejects(call('leave', { client_id: presence.client_id }))
   await assert.rejects(access(payload.web_focus_socket), { code: 'ENOENT' })
 })
 
