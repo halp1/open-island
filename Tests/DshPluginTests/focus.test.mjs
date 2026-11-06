@@ -80,14 +80,13 @@ test('private Unix relay selects one recent PWA, supersedes stale clicks, and re
   await assert.rejects(access(relay.socketPath), { code: 'ENOENT' })
 })
 
-test('a previously focused but currently blurred PWA cannot consume a jump', async t => {
+test('an unfocused existing web view can receive a chat selection', async t => {
   const relay = await createFocusRelay({ hasSession: () => true, timeoutMs: 500, pollMs: 30 })
   t.after(() => relay.close())
   await relay.rpc('poll', presence('pwa'), signal())
   const blurred = relay.rpc('poll', presence('pwa', 1, false), signal())
   const native = send(relay.socketPath, '{"session_id":"target"}\n')
-  assert.equal((await blurred).command, null)
-  const command = (await relay.rpc('poll', presence('pwa', 2, true), signal())).command
+  const command = (await blurred).command
   assert.equal(command.session_id, 'target')
   await relay.rpc('ack', { client_id: 'pwa', request_id: command.request_id, ok: true }, signal())
   assert.deepEqual(await native, { ok: true })
@@ -152,18 +151,19 @@ test('teardown does not recursively remove unrelated files from its private dire
 
 // The public APIs are exercised by the client, with a delayed editor mount and
 // independent mainView retention. No private DSH fields are patched by the test.
-async function browser(t, { mode = 'fullscreen', mini = false } = {}) {
+async function browser(t, { mode = 'fullscreen', mini = false, focused = true } = {}) {
   const source = await readFile(new URL('../../Sources/OpenIslandApp/Resources/open-island-dsh/open-island-dsh-client.js', import.meta.url), 'utf8')
   const windowEvents = new EventTarget()
   const documentEvents = new EventTarget()
   let module
   let selected
   let mounted
+  const failed = new Set()
   let waiting
   const ack = []
   const opened = []
   const document = Object.assign(documentEvents, {
-    visibilityState: 'visible', hasFocus: () => true, activeElement: undefined,
+    visibilityState: 'visible', hasFocus: () => focused, activeElement: undefined,
   })
   const window = Object.assign(windowEvents, {
     dshMiniWindow: mini ? { version: 1 } : undefined,
@@ -193,6 +193,7 @@ async function browser(t, { mode = 'fullscreen', mini = false } = {}) {
     sessions: {
       retainInfo: id => ({ getSnapshot: () => ({ retainedBy: { mainView: selected === id ? 1 : 0 } }) }),
       scope: id => ({ id }),
+      sessionOf: scope => ({ getSnapshot: () => ({ openState: failed.has(scope.id) ? 'error' : mounted === scope.id ? 'open' : 'loading', removed: false }) }),
     },
     conversation: { input: { for: scope => ({ focus: () => {
       if (mounted === scope.id) document.activeElement = { isContentEditable: true, blur: () => { document.activeElement = undefined } }
@@ -209,6 +210,7 @@ async function browser(t, { mode = 'fullscreen', mini = false } = {}) {
   return {
     ack, opened, waiting: () => waiting,
     mount: id => { mounted = id },
+    fail: id => { failed.add(id) },
     select: id => { selected = id },
     command: (id, requestId) => {
       const poll = waiting
@@ -218,7 +220,7 @@ async function browser(t, { mode = 'fullscreen', mini = false } = {}) {
   }
 }
 
-test('client lazily opens the exact chat, waits for mounted composer, and focuses only latest selection', async t => {
+test('client opens the exact chat, waits for history, and acknowledges only the latest selection', async t => {
   const client = await browser(t)
   await until(() => client.waiting())
   client.command('alpha', 'a')
@@ -243,10 +245,21 @@ test('client lazily opens the exact chat, waits for mounted composer, and focuse
   assert.equal(client.ack[1].ok, false)
 })
 
-test('ordinary tabs and mini windows never register as standalone focus targets', async t => {
-  const tab = await browser(t, { mode: 'browser' })
+test('ordinary unfocused tabs open stored chats without requiring an editor, while mini views stay excluded', async t => {
+  const tab = await browser(t, { mode: 'browser', focused: false })
   const mini = await browser(t, { mini: true })
-  await delay(20)
-  assert.equal(tab.waiting(), undefined)
+  await until(() => tab.waiting())
+  tab.command('stored-chat', 'stored')
+  await until(() => tab.opened.length === 1)
+  assert.equal(tab.ack.length, 0)
+  tab.mount('stored-chat')
+  await until(() => tab.ack.length === 1)
+  assert.equal(tab.ack[0].ok, true)
+  assert.deepEqual(tab.opened, ['stored-chat'])
+  await until(() => tab.waiting())
+  tab.fail('missing-chat')
+  tab.command('missing-chat', 'missing')
+  await until(() => tab.ack.length === 2)
+  assert.equal(tab.ack[1].ok, false)
   assert.equal(mini.waiting(), undefined)
 })

@@ -71,17 +71,22 @@ struct DSHWebJumpServiceTests {
     }
 
     @Test
-    func missingOrAmbiguousPWAAndOldPluginNeverFallBackToBrowserOrFinder() {
-        let calls = Calls()
+    func existingWebViewsDoNotRequirePwaInstallationOrSuccessfulActivation() throws {
         let origin = URL(string: "http://127.0.0.1:3080/")!
         let a = DSHPWAInstallation(applicationURL: URL(fileURLWithPath: "/Apps/A.app"), bundleIdentifier: "a", origin: origin)
         let b = DSHPWAInstallation(applicationURL: URL(fileURLWithPath: "/Apps/B.app"), bundleIdentifier: "b", origin: origin)
-        let target = JumpTarget(terminalApp: "DSH Web", workspaceName: "project", paneTitle: "DSH", dshWeb: DSHWebJumpTarget(sessionID: "session", origin: origin.absoluteString, focusSocketPath: "/tmp/oi-dsh-focus-test.sock"))
-        for (apps, error) in [([], DSHWebJumpError.pwaNotInstalled), ([a, b], .ambiguousPWA)] {
-            let service = DSHWebJumpService(installations: { apps }, runningApps: { [] }, activate: { _ in calls.values.append("activate") }, focus: { _ in calls.values.append("focus") })
-            #expect(throws: error) { try service.jump(to: target) }
+        let target = JumpTarget(terminalApp: "DSH Web", workspaceName: "project", paneTitle: "DSH", dshWeb: DSHWebJumpTarget(sessionID: "exact-chat", origin: origin.absoluteString, focusSocketPath: "/tmp/oi-dsh-focus-test.sock"))
+        for apps in [[], [a, b]] {
+            let calls = Calls()
+            let service = DSHWebJumpService(installations: { apps }, runningApps: { [] }, activate: { _ in calls.values.append("activate") }, focus: { calls.values.append($0.sessionID) })
+            _ = try service.jump(to: target)
+            #expect(calls.values == ["exact-chat"])
         }
-        let service = DSHWebJumpService(installations: { [a] }, runningApps: { [] }, activate: { _ in calls.values.append("activate") }, focus: { _ in calls.values.append("focus") })
+        let calls = Calls()
+        let service = DSHWebJumpService(installations: { [a] }, runningApps: { [] }, activate: { _ in throw DSHWebJumpError.activationFailed }, focus: { calls.values.append($0.sessionID) })
+        _ = try service.jump(to: target)
+        #expect(calls.values == ["exact-chat"])
+        calls.values.removeAll()
         #expect(throws: DSHWebJumpError.pluginNeedsUpdate) {
             try service.jump(to: JumpTarget(terminalApp: "DSH Web", workspaceName: "project", paneTitle: "DSH"))
         }

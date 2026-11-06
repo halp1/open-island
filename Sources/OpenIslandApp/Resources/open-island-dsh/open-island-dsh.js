@@ -265,8 +265,8 @@ export async function createFocusRelay({ hasSession, interactions, timeoutMs = 5
         clients.delete(id)
       }
     }
-    const chosen = [...clients.values()].filter(client => client.focused && client.focus > 0)
-      .sort((a, b) => b.focus - a.focus)[0]
+    const chosen = [...clients.values()].filter(client => client.poll)
+      .sort((a, b) => Number(b.focused) - Number(a.focused) || b.focus - a.focus || b.seen - a.seen)[0]
     if (!chosen?.poll) return
     pending.clientId = chosen.id
     chosen.poll({ request_id: pending.id, session_id: pending.sessionId, expires_at: pending.expiresAt })
@@ -734,8 +734,10 @@ export function apply(ctx, config = {}) {
       let relay
       const ready = createFocusRelay({
         interactions,
-        hasSession: id => !disposed && sessions.has(store.get(id))
-          && classification(store.get(id)).kind === 'root',
+        // Selecting stored history must not require an already-live host Agent.
+        // The authenticated web view opens the ID and confirms its actual state.
+        // This does not change root-only lifecycle or interaction observation.
+        hasSession: () => !disposed,
       }).then(async value => {
         relay = value
         if (cancelled) return

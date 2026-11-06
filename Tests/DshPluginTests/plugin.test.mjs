@@ -220,7 +220,7 @@ test('real shared HTTP transport routes native chat jumps after late Connection 
   peer = host.browserPeer
   const routed = call('poll', presence)
   const native = new Promise((resolve, reject) => {
-    const socket = connect(payload.web_focus_socket, () => socket.write(JSON.stringify({ session_id: 'web-session' }) + String.fromCharCode(10)))
+    const socket = connect(payload.web_focus_socket, () => socket.write(JSON.stringify({ session_id: 'stored-session-not-resident' }) + String.fromCharCode(10)))
     t.after(() => socket.destroy())
     let received = ''
     socket.on('error', reject)
@@ -235,7 +235,8 @@ test('real shared HTTP transport routes native chat jumps after late Connection 
   const result = await routed
   assert.equal(result.ok, true)
   const command = result.value.command
-  assert.equal(command.session_id, 'web-session')
+  assert.equal(command.session_id, 'stored-session-not-resident')
+  assert.equal(ctx.sessions.get(command.session_id), undefined)
   await call('ack', { client_id: presence.client_id, request_id: command.request_id, ok: true })
   assert.deepEqual(await native, { ok: true })
   await observer.dispose()

@@ -13,8 +13,9 @@ window.__ModuleLoader__.load({
         let pollController
         let focusEpoch = 0
         let generation = 0
-        const standalone = () => !window.dshMiniWindow && location.hash !== '#dsh-mini-preview'
-          && ['standalone', 'fullscreen', 'minimal-ui'].some(mode => window.matchMedia(`(display-mode: ${mode})`).matches)
+        // Both ordinary browser tabs and installed apps can navigate. Mini views
+        // do not own a full workspace and must not consume a chat selection.
+        const eligible = () => !window.dshMiniWindow && location.hash !== '#dsh-mini-preview'
         const focused = () => document.visibilityState === 'visible' && document.hasFocus()
         const selected = id => (ctx.sessions.retainInfo(id).getSnapshot().retainedBy.mainView ?? 0) > 0
         const call = async (endpoint, payload, signal = lifetime.signal) => {
@@ -46,25 +47,30 @@ window.__ModuleLoader__.load({
 
         async function focus(command, ownGeneration) {
           const current = () => !lifetime.signal.aborted && ownGeneration === generation
-            && Date.now() < command.expires_at && standalone()
-          if (!current() || !focused()) return false
-          // Clear the previous editor's focus so it cannot be mistaken for the
-          // newly mounted scoped composer. Navigation and focus use public APIs.
-          if (document.activeElement?.isContentEditable) document.activeElement.blur()
+            && Date.now() < command.expires_at && eligible()
+          if (!current()) return false
           ctx.uiWorkspace.openSession(command.session_id)
-          await nextPaint()
-          await nextPaint()
-          const deadline = Math.min(command.expires_at, Date.now() + 1800)
+          let observedSelection = false
+          const deadline = Math.min(command.expires_at, Date.now() + 4000)
           while (current() && Date.now() < deadline) {
-            if (!selected(command.session_id) || !focused()) return false
-            const scope = ctx.sessions.scope(command.session_id)
-            if (scope) {
-              ctx.conversation.input.for(scope).focus()
-              await nextPaint()
-              if (!current() || !selected(command.session_id)) return false
-              if (focused() && document.activeElement?.isContentEditable) return true
+            if (selected(command.session_id)) {
+              observedSelection = true
+              const scope = ctx.sessions.scope(command.session_id)
+              const snapshot = scope && ctx.sessions.sessionOf(scope)?.getSnapshot()
+              if (snapshot?.removed || snapshot?.openState === 'error') return false
+              if (snapshot?.openState === 'open') {
+                // Navigation success is independent of OS/document focus and
+                // editor mounting. Focus the composer only when it is useful.
+                if (focused()) {
+                  try { ctx.conversation.input.for(scope).focus() } catch {}
+                }
+                await nextPaint()
+                return current() && selected(command.session_id)
+              }
+            } else if (observedSelection) {
+              return false
             }
-            await delay(40)
+            await delay(30)
           }
           return false
         }
@@ -80,7 +86,7 @@ window.__ModuleLoader__.load({
 
         async function loop() {
           while (!lifetime.signal.aborted) {
-            if (!standalone()) {
+            if (!eligible()) {
               await delay(1000)
               continue
             }
@@ -88,13 +94,12 @@ window.__ModuleLoader__.load({
             const abort = () => pollController?.abort()
             lifetime.signal.addEventListener('abort', abort, { once: true })
             try {
+              // Keep the legacy capability field for older host companions.
               const result = await call('poll', { standalone: true, focused: focused(), focus_epoch: focusEpoch }, pollController.signal)
               const command = result?.command
               if (command && typeof command.request_id === 'string' && typeof command.session_id === 'string'
                 && Number.isFinite(command.expires_at)) {
                 const ownGeneration = ++generation
-                // Continue polling while rendering. A newer selection invalidates
-                // every older asynchronous mount/focus continuation.
                 void focus(command, ownGeneration).catch(() => false).then(ok => {
                   if (lifetime.signal.aborted || ownGeneration !== generation) return
                   return call('ack', { request_id: command.request_id, ok }).catch(() => {})
@@ -117,7 +122,7 @@ window.__ModuleLoader__.load({
           document.removeEventListener('visibilitychange', changed)
           void call('leave', {}, AbortSignal.timeout(500)).catch(() => {})
         }
-      }, 'open-island-dsh: standalone conversation focus')
+      }, 'open-island-dsh: existing web view conversation selection')
     }
     return { name, inject, apply }
   },
