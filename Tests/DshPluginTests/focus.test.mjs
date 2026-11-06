@@ -80,6 +80,19 @@ test('private Unix relay selects one recent PWA, supersedes stale clicks, and re
   await assert.rejects(access(relay.socketPath), { code: 'ENOENT' })
 })
 
+test('a previously focused but currently blurred PWA cannot consume a jump', async t => {
+  const relay = await createFocusRelay({ hasSession: () => true, timeoutMs: 500, pollMs: 30 })
+  t.after(() => relay.close())
+  await relay.rpc('poll', presence('pwa'), signal())
+  const blurred = relay.rpc('poll', presence('pwa', 1, false), signal())
+  const native = send(relay.socketPath, '{"session_id":"target"}\n')
+  assert.equal((await blurred).command, null)
+  const command = (await relay.rpc('poll', presence('pwa', 2, true), signal())).command
+  assert.equal(command.session_id, 'target')
+  await relay.rpc('ack', { client_id: 'pwa', request_id: command.request_id, ok: true }, signal())
+  assert.deepEqual(await native, { ok: true })
+})
+
 test('relay bounds malformed input, cold registration, timeouts, and teardown', async t => {
   const relay = await createFocusRelay({ hasSession: id => id === 'live', timeoutMs: 150, pollMs: 20 })
   t.after(() => relay.close())

@@ -264,7 +264,7 @@ export async function createFocusRelay({ hasSession, interactions, timeoutMs = 5
         clients.delete(id)
       }
     }
-    const chosen = [...clients.values()].filter(client => client.focus > 0)
+    const chosen = [...clients.values()].filter(client => client.focused && client.focus > 0)
       .sort((a, b) => b.focus - a.focus)[0]
     if (!chosen?.poll) return
     pending.clientId = chosen.id
@@ -318,6 +318,7 @@ export async function createFocusRelay({ hasSession, interactions, timeoutMs = 5
       clients.set(client.id, client)
     }
     client.seen = Date.now()
+    client.focused = body.focused
     if (body.focused && body.focus_epoch !== client.epoch) client.focus = ++focusSequence
     client.epoch = body.focus_epoch
     client.poll?.(null)
@@ -724,14 +725,12 @@ export function apply(ctx, config = {}) {
       native => dispatchNative(this, 'approval/request', native))
   }, { prepend: true })
 
-  // The interaction socket needs only the host's public WebApp service.
-  // Current DSH provides connection on the client only. Waiting for it here
-  // silently disables every approval and question card on current hosts.
+  // The private interaction socket needs only WebApp. Browser focus registers
+  // independently when the authenticated Connection service becomes available.
   ctx.inject(['webApp'], webCtx => {
     webCtx.effect(() => {
       let cancelled = false
       let relay
-      let unregister
       const ready = createFocusRelay({
         interactions,
         hasSession: id => !disposed && sessions.has(store.get(id))
@@ -739,12 +738,14 @@ export function apply(ctx, config = {}) {
       }).then(async value => {
         relay = value
         if (cancelled) return
-        // Older hosts can additionally relay precise browser focus. Its absence
-        // must not gate the private native interaction subscription.
-        const connection = webCtx.get('connection')
-        unregister = connection?.rpc?.handle(FOCUS_CHANNEL, async (endpoint, payload, signal, peer) => {
-          if (peer !== connection.browserPeer) return { ok: false, error: { code: 'FORBIDDEN', message: 'Owner browser required', details: {} } }
-          return { ok: true, value: await relay.rpc(endpoint, payload, signal) }
+        // Connection may mount after WebApp. Observe its service lifetime rather
+        // than taking one optional snapshot that permanently loses chat routing.
+        webCtx.inject(['connection'], focusCtx => {
+          const connection = focusCtx.connection
+          focusCtx.effect(() => connection.rpc.handle(FOCUS_CHANNEL, async (endpoint, payload, signal, peer) => {
+            if (peer !== connection.browserPeer) return { ok: false, error: { code: 'FORBIDDEN', message: 'Owner browser required', details: {} } }
+            return { ok: true, value: await relay.rpc(endpoint, payload, signal) }
+          }), 'open-island-dsh: authenticated browser focus')
         })
         const url = new URL(webCtx.webApp.getAdvertisedUrl())
         const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
@@ -756,7 +757,7 @@ export function apply(ctx, config = {}) {
         cancelled = true
         webMetadata = {}
         await ready
-        try { await unregister?.() } finally { await relay?.close() }
+        await relay?.close()
       }
     }, 'open-island-dsh: private focus relay')
   })

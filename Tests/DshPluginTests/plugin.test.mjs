@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { createServer } from 'node:net'
+import { createServer, connect } from 'node:net'
 import { mkdtemp, rm, lstat, access } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -193,13 +193,8 @@ test('optional web services advertise only ready private endpoints and restrict 
   const browserPeer = { principal: { kind: 'owner' } }
   let handler
   let unregistered = false
-  ctx.provide('connection', {
-    browserPeer,
-    rpc: { handle: (_channel, callback) => {
-      handler = callback
-      return async () => { unregistered = true }
-    } },
-  })
+  // WebApp can be ready before Connection. Native socket readiness must not
+  // freeze the browser RPC registration at that earlier service snapshot.
   ctx.provide('webApp', { getAdvertisedUrl: () => 'http://127.0.0.1:3080/?ignored=not-a-credential' })
   const observer = ctx.plugin(plugin, { socketPath: receiver.path })
   await observer.inertia
@@ -207,6 +202,15 @@ test('optional web services advertise only ready private endpoints and restrict 
   const payload = receiver.lines.find(line => line.command.dshHook.web_focus_socket).command.dshHook
   assert.equal(payload.web_origin, 'http://127.0.0.1:3080/')
   assert.equal((await lstat(payload.web_focus_socket)).mode & 0o777, 0o600)
+  assert.equal(handler, undefined)
+  ctx.provide('connection', {
+    browserPeer,
+    rpc: { handle: (_channel, callback) => {
+      handler = callback
+      return async () => { unregistered = true }
+    } },
+  })
+  await eventually(() => handler)
   const request = { client_id: 'pwa', standalone: true, focused: true, focus_epoch: 1 }
   const denied = await handler('poll', request, new AbortController().signal, { principal: { kind: 'api' } })
   assert.equal(denied.ok, false)
@@ -215,6 +219,24 @@ test('optional web services advertise only ready private endpoints and restrict 
   const poll = handler('poll', request, cancellation.signal, browserPeer)
   cancellation.abort()
   assert.equal((await poll).ok, true)
+  const routed = handler('poll', request, new AbortController().signal, browserPeer)
+  const native = new Promise((resolve, reject) => {
+    const socket = connect(payload.web_focus_socket, () => socket.write('{"session_id":"web-session"}\n'))
+    t.after(() => socket.destroy())
+    let received = ''
+    socket.on('error', reject)
+    socket.on('data', chunk => {
+      received += chunk
+      if (received.includes('\n')) {
+        resolve(JSON.parse(received.trim()))
+        socket.destroy()
+      }
+    })
+  })
+  const command = (await routed).value.command
+  assert.equal(command.session_id, 'web-session')
+  await handler('ack', { client_id: request.client_id, request_id: command.request_id, ok: true }, new AbortController().signal, browserPeer)
+  assert.deepEqual(await native, { ok: true })
   await observer.dispose()
   assert.equal(unregistered, true)
   await assert.rejects(access(payload.web_focus_socket), { code: 'ENOENT' })
