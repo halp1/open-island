@@ -219,10 +219,33 @@ test('dedicated HTTP focus channel coexists with the occupied API gateway and la
   } } })
   await delay(0)
   const call = (endpoint, body, signal) => client.connection.rpc.call('/open-island-dsh', endpoint, body, signal)
-  const presence = { client_id: 'view', standalone: true, focused: false, focus_epoch: 0 }
-  const denied = await fetch(origin + '/open-island-dsh/poll', { method: 'POST', body: '{}' })
+  const presence = { client_id: 'view', focused: false, focus_epoch: 0 }
+  const denied = await fetch(origin + '/open-island-dsh/events?' + new URLSearchParams(presence))
   assert.equal(denied.status, 401)
-  const routed = call('poll', presence)
+  const lifetime = new AbortController()
+  t.after(() => lifetime.abort())
+  const stream = await fetch(origin + '/open-island-dsh/events?' + new URLSearchParams(presence), {
+    headers: { cookie: 'oi-test=owner' }, signal: lifetime.signal,
+  })
+  assert.equal(stream.status, 200)
+  assert.match(stream.headers.get('content-type'), /text\/event-stream/)
+  const reader = stream.body.getReader()
+  const routed = (async () => {
+    let text = ''
+    const decoder = new TextDecoder()
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) throw new Error('Push stream ended before navigation')
+      text += decoder.decode(value, { stream: true })
+      let separator
+      while ((separator = text.indexOf('\n\n')) >= 0) {
+        const frame = text.slice(0, separator)
+        text = text.slice(separator + 2)
+        const data = frame.split('\n').find(line => line.startsWith('data: '))
+        if (data) return JSON.parse(data.slice(6))
+      }
+    }
+  })()
   const native = new Promise((resolve, reject) => {
     const socket = connect(payload.web_focus_socket, () => socket.write(JSON.stringify({ session_id: 'stored-session-not-resident' }) + String.fromCharCode(10)))
     t.after(() => socket.destroy())
@@ -236,15 +259,14 @@ test('dedicated HTTP focus channel coexists with the occupied API gateway and la
       }
     })
   })
-  const result = await routed
-  assert.equal(result.ok, true)
-  const command = result.value.command
+  const command = await routed
   assert.equal(command.session_id, 'stored-session-not-resident')
   assert.equal(ctx.sessions.get(command.session_id), undefined)
   await call('ack', { client_id: presence.client_id, request_id: command.request_id, ok: true })
   assert.deepEqual(await native, { ok: true })
+  await reader.cancel()
   await observer.dispose()
-  await assert.rejects(call('leave', { client_id: presence.client_id }))
+  await assert.rejects(call('presence', presence))
   await assert.rejects(access(payload.web_focus_socket), { code: 'ENOENT' })
 })
 

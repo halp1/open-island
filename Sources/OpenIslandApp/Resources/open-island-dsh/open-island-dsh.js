@@ -226,7 +226,7 @@ const validId = value => typeof value === 'string' && value.length > 0
   && value.length <= 512 && !/[\u0000-\u001f\u007f]/.test(value)
 
 // One private endpoint carries focus commands and an optional interaction observer.
-export async function createFocusRelay({ hasSession, interactions, timeoutMs = 5800, pollMs = 1000 } = {}) {
+export async function createFocusRelay({ hasSession, interactions, timeoutMs = 5800 } = {}) {
   const directory = `/tmp/oi-dsh-focus-${randomBytes(12).toString('hex')}`
   await mkdir(directory, { mode: 0o700 })
   const ownedDirectory = await lstat(directory)
@@ -257,18 +257,16 @@ export async function createFocusRelay({ hasSession, interactions, timeoutMs = 5
   function dispatch() {
     if (!pending || pending.clientId) return
     if (!hasSession(pending.sessionId)) return finish(failure('not-found'))
-    const now = Date.now()
-    for (const [id, client] of clients) {
-      if (now - client.seen > 3500) {
-        client.poll?.(null)
-        clients.delete(id)
-      }
-    }
-    const chosen = [...clients.values()].filter(client => client.poll)
-      .sort((a, b) => Number(b.focused) - Number(a.focused) || b.focus - a.focus || b.seen - a.seen)[0]
-    if (!chosen?.poll) return
+    const chosen = [...clients.values()]
+      .sort((a, b) => Number(b.focused) - Number(a.focused) || b.focus - a.focus || b.order - a.order)[0]
+    if (!chosen) return
     pending.clientId = chosen.id
-    chosen.poll({ request_id: pending.id, session_id: pending.sessionId, expires_at: pending.expiresAt })
+    try {
+      chosen.send({ request_id: pending.id, session_id: pending.sessionId, expires_at: pending.expiresAt })
+    } catch {
+      chosen.disconnect()
+      chosen.close()
+    }
   }
 
   function request(sessionId, budget) {
@@ -285,8 +283,38 @@ export async function createFocusRelay({ hasSession, interactions, timeoutMs = 5
     })
   }
 
+  const validPresence = body => body && validId(body.client_id) && typeof body.focused === 'boolean'
+    && Number.isSafeInteger(body.focus_epoch) && body.focus_epoch >= 0
+  function presence(client, body) {
+    if (body.focus_epoch < client.epoch) return
+    if (body.focused && (body.focus_epoch !== client.epoch || !client.focused)) client.focus = ++focusSequence
+    client.epoch = body.focus_epoch
+    client.focused = body.focused
+  }
+  let clientSequence = 0
+  function subscribe(body, send, close = () => {}) {
+    if (disposed || !validPresence(body) || typeof send !== 'function') return undefined
+    const previous = clients.get(body.client_id)
+    if (!previous && clients.size >= 16) return undefined
+    if (previous) {
+      previous.disconnect()
+      previous.close()
+    }
+    const client = { id: body.client_id, focus: 0, epoch: -1, order: ++clientSequence, send, close }
+    const disconnect = () => {
+      if (clients.get(client.id) !== client) return
+      clients.delete(client.id)
+      if (pending?.clientId === client.id) finish(failure('focus-failed'))
+    }
+    client.disconnect = disconnect
+    clients.set(client.id, client)
+    presence(client, body)
+    dispatch()
+    return disconnect
+  }
+
   async function rpc(endpoint, body, signal) {
-    if (disposed) return failure('disposed')
+    if (disposed || signal?.aborted) return failure('disposed')
     if (!body || !validId(body.client_id)) return failure('invalid-request')
     if (endpoint === 'ack') {
       if (!pending || pending.clientId !== body.client_id || pending.id !== body.request_id) return failure('superseded')
@@ -295,48 +323,14 @@ export async function createFocusRelay({ hasSession, interactions, timeoutMs = 5
       finish(result)
       return { ok: true }
     }
-    if (endpoint === 'leave') {
-      clients.get(body.client_id)?.poll?.(null)
-      clients.delete(body.client_id)
+    if (endpoint === 'presence' && validPresence(body)) {
+      const client = clients.get(body.client_id)
+      if (!client) return failure('not-found')
+      presence(client, body)
+      dispatch()
       return { ok: true }
     }
-    if (endpoint !== 'poll' || body.standalone !== true || typeof body.focused !== 'boolean'
-      || !Number.isSafeInteger(body.focus_epoch) || body.focus_epoch < 0) return failure('invalid-request')
-    if (signal.aborted) return failure('disposed')
-    let client = clients.get(body.client_id)
-    if (!client) {
-      if (clients.size >= 16) {
-        for (const [id, stale] of clients) {
-          if (Date.now() - stale.seen > 3500) {
-            stale.poll?.(null)
-            clients.delete(id)
-          }
-        }
-        if (clients.size >= 16) return failure('busy')
-      }
-      client = { id: body.client_id, focus: 0, epoch: -1 }
-      clients.set(client.id, client)
-    }
-    client.seen = Date.now()
-    client.focused = body.focused
-    if (body.focused && body.focus_epoch !== client.epoch) client.focus = ++focusSequence
-    client.epoch = body.focus_epoch
-    client.poll?.(null)
-    return new Promise(resolve => {
-      let timer
-      const done = command => {
-        clearTimeout(timer)
-        signal.removeEventListener('abort', abort)
-        if (client.poll === done) client.poll = undefined
-        resolve({ ok: true, command })
-      }
-      const abort = () => done(null)
-      client.poll = done
-      signal.addEventListener('abort', abort, { once: true })
-      timer = setTimeout(() => done(null), pollMs)
-      timer.unref()
-      dispatch()
-    })
+    return failure('invalid-request')
   }
 
   const server = createServer({ allowHalfOpen: true }, socket => {
@@ -383,6 +377,7 @@ export async function createFocusRelay({ hasSession, interactions, timeoutMs = 5
         return interactions.attach(socket, body)
       }
       if (body?.type === 'respond_interaction' && interactions) return reply(interactions.respond(body))
+      if (bytes <= 8192 && body?.type === 'focus_status' && Object.keys(body).length === 1) return reply({ ok: true, transport: 'sse', clients: clients.size, pending: !!pending })
       if (bytes > 8192 || !body || !validId(body.session_id) || Object.keys(body).length !== 1) return reply(failure('invalid-request'))
       void request(body.session_id, Math.max(1, deadline - Date.now() - 20)).then(reply)
     })
@@ -402,12 +397,12 @@ export async function createFocusRelay({ hasSession, interactions, timeoutMs = 5
     throw error
   }
   return {
-    socketPath, rpc,
+    socketPath, rpc, subscribe,
     async close() {
       if (disposed) return
       disposed = true
       finish(failure('disposed'))
-      for (const client of clients.values()) client.poll?.(null)
+      for (const client of clients.values()) client.close()
       clients.clear()
       for (const socket of sockets) {
         if (socket.writableEnded) socket.destroy()
@@ -746,10 +741,59 @@ export function apply(ctx, config = {}) {
           const connection = focusCtx.connection
           // DSH's Gateway owns the sole /api interceptor. A dedicated channel
           // mounts its authenticated HTTP prefix through Connection instead.
-          focusCtx.effect(() => connection.rpc.handle(FOCUS_CHANNEL, async (endpoint, payload, signal, peer) => {
+          connection.rpc.handle(FOCUS_CHANNEL, async (endpoint, payload, signal, peer) => {
             if (peer !== connection.browserPeer) return { ok: false, error: { code: 'FORBIDDEN', message: 'Owner browser required', details: {} } }
             return { ok: true, value: await relay.rpc(endpoint, payload, signal) }
-          }), 'open-island-dsh: authenticated browser focus')
+          })
+          const streams = new Set()
+          focusCtx.effect(() => () => {
+            for (const response of streams) response.end()
+            streams.clear()
+          }, 'open-island-dsh: push stream lifetime')
+          focusCtx.webServer.register({ kind: 'exact', path: FOCUS_CHANNEL + '/events', handler: (req, res) => {
+            const admission = connection.admit(req)
+            if ('rejection' in admission || admission.peer !== connection.browserPeer) {
+              res.writeHead('rejection' in admission ? admission.rejection : 403)
+              res.end()
+              return
+            }
+            if (req.method !== 'GET') {
+              res.writeHead(405)
+              res.end()
+              return
+            }
+            const query = new URL(req.url, 'http://localhost').searchParams
+            const body = { client_id: query.get('client_id'), focused: query.get('focused') === 'true', focus_epoch: Number(query.get('focus_epoch')) }
+            if (!validId(body.client_id) || !['true', 'false'].includes(query.get('focused'))
+              || !query.has('focus_epoch') || !Number.isSafeInteger(body.focus_epoch) || body.focus_epoch < 0) {
+              res.writeHead(400)
+              res.end()
+              return
+            }
+            const queued = []
+            const write = frame => {
+              if (res.destroyed || res.writableEnded || res.writableLength > 65536) throw new Error('closed push stream')
+              res.write(frame)
+            }
+            const disconnect = relay.subscribe(body, command => {
+              const frame = 'data: ' + JSON.stringify(command) + '\n\n'
+              if (res.headersSent) write(frame)
+              else queued.push(frame)
+            }, () => res.end())
+            if (!disconnect) {
+              res.writeHead(503)
+              res.end()
+              return
+            }
+            streams.add(res)
+            res.once('close', () => {
+              streams.delete(res)
+              disconnect()
+            })
+            res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+            res.write(': connected\n\n')
+            for (const frame of queued) write(frame)
+          } })
         })
         const url = new URL(webCtx.webApp.getAdvertisedUrl())
         const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
