@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
   factory: require => {
     const name = 'open-island-dsh'
     const inject = ['connection', 'sessions', 'uiWorkspace', 'conversation']
-    const channel = '/open-island-dsh'
+    const channel = 'api/open-island-dsh'
 
     function apply(ctx) {
       ctx.effect(() => {
@@ -17,9 +17,14 @@ window.__ModuleLoader__.load({
         let focusEpoch = focused() ? 1 : 0
         let navigation
         const call = async (endpoint, payload) => {
-          const result = await ctx.connection.rpc.call(channel, endpoint, { client_id: clientId, ...payload }, lifetime.signal)
-          if (!result.ok || result.value?.ok !== true) throw new Error('focus relay unavailable')
-          return result.value
+          const response = await fetch(`${channel}/${endpoint}`, {
+            method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ client_id: clientId, ...payload }), signal: lifetime.signal,
+          })
+          if (!response.ok) throw new Error('focus relay unavailable')
+          const result = await response.json()
+          if (result?.ok !== true) throw new Error('focus relay unavailable')
+          return result
         }
 
         function focus(command, signal) {
@@ -110,7 +115,7 @@ window.__ModuleLoader__.load({
           focusEpoch += 1
           presence()
         }
-        const events = new EventSource(`open-island-dsh/events?client_id=${encodeURIComponent(clientId)}&focused=${focused()}&focus_epoch=${focusEpoch}`)
+        const events = new EventSource(`api/open-island-dsh/events?client_id=${encodeURIComponent(clientId)}&focused=${focused()}&focus_epoch=${focusEpoch}`)
         function message(event) {
           if (lifetime.signal.aborted || !eligible()) return
           let command

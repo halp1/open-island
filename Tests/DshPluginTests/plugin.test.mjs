@@ -155,10 +155,10 @@ async function installedRuntime() {
     const { default: SessionStore, Session } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session')).href)
     const { AgentRegistry } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-agent')).href)
     const { SessionProjectionRegistry } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session-projection')).href)
-    const { HostConnectionService } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection')).href)
-    const { installConnection } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection/client')).href)
+    const ConnectionPlugin = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection')).href)
+        const { installConnection } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection/client')).href)
     const { WebServer } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-host-webserver')).href)
-    return { Context, SessionStore, Session, AgentRegistry, SessionProjectionRegistry, HostConnectionService, installConnection, WebServer }
+    return { Context, SessionStore, Session, AgentRegistry, SessionProjectionRegistry, installConnection, WebServer, ConnectionPlugin }
   } catch (error) {
     if (process.env.DSH_PACKAGE_ROOT) throw error
     return undefined
@@ -183,10 +183,10 @@ async function registerFixtureRoots(ctx) {
   ctx.effect(() => () => { for (const detach of owners.values()) detach() }, 'fixture root lifetimes')
 }
 
-test('dedicated HTTP focus channel coexists with the occupied API gateway and late Connection startup', {
+test('exact API push routes coexist with the occupied gateway and root-path 405 handler', {
   skip: !runtime && 'Set DSH_PACKAGE_ROOT for real Cordis coverage',
 }, async t => {
-  const { Context, SessionStore, HostConnectionService, installConnection, WebServer } = runtime
+  const { Context, SessionStore, installConnection, WebServer, ConnectionPlugin } = runtime
   const receiver = await bridge(t)
   const ctx = new Context()
   const client = new Context()
@@ -205,27 +205,49 @@ test('dedicated HTTP focus channel coexists with the occupied API gateway and la
   assert.equal((await lstat(payload.web_focus_socket)).mode & 0o777, 0o600)
   await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 }).inertia
   const origin = ctx.webServer.getOrigin()
-  const host = new HostConnectionService(ctx, ['127.0.0.1'], {
-    isAuthenticated: request => new Headers(request.headers).get('cookie') === 'oi-test=owner',
-    authenticateApi: () => undefined,
-  })
-  // DSH's real Gateway owns the only /api interceptor. The focus feature
-  // must mount its own authenticated channel, not take that shared seat.
+  const records = new Map()
+  ctx.provide('credentials', { modifyRecord: async (key, update) => {
+    const next = await update(records.get(key))
+    if (next !== undefined) records.set(key, next)
+    return records.get(key)
+  } })
+  await ctx.plugin(ConnectionPlugin).inertia
+  const host = ctx.connection
   host.rpc.intercept('/api', () => true, async () => ({ ok: true, value: 'gateway' }))
+  ctx.webServer.register({ kind: 'exact', path: '/', handler: (req, res) => {
+    if (host.authorizeIndex(req, res)) res.end('owner')
+  } })
+  // Reproduce the deployed app's 405 outside its API transport.
+  ctx.webServer.register({ kind: 'prefix', path: '/open-island-dsh', handler: (_req, res) => {
+    res.writeHead(405)
+    res.end()
+  } })
+  const login = await fetch(host.authenticatedUrl(origin + '/'), { redirect: 'manual' })
+  assert.equal(login.status, 303)
+  const cookie = login.headers.get('set-cookie').split(';')[0]
   installConnection(client, { transport: { fetch: (url, init) => {
     const headers = new Headers(init?.headers)
-    headers.set('cookie', 'oi-test=owner')
+    headers.set('cookie', cookie)
     return fetch(new URL(url, origin), { ...init, headers })
   } } })
   await delay(0)
-  const call = (endpoint, body, signal) => client.connection.rpc.call('/open-island-dsh', endpoint, body, signal)
+  const gateway = await client.connection.rpc.call('/api', 'gateway-check', {})
+  assert.equal(gateway.ok, true)
+  assert.equal(gateway.value, 'gateway')
+  const call = async (endpoint, body) => {
+    const response = await fetch(origin + '/api/open-island-dsh/' + endpoint, {
+      method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })
+    if (!response.ok) throw new Error('HTTP ' + response.status)
+    return response.json()
+  }
   const presence = { client_id: 'view', focused: false, focus_epoch: 0 }
-  const denied = await fetch(origin + '/open-island-dsh/events?' + new URLSearchParams(presence))
+  const denied = await fetch(origin + '/api/open-island-dsh/events?' + new URLSearchParams(presence))
   assert.equal(denied.status, 401)
   const lifetime = new AbortController()
   t.after(() => lifetime.abort())
-  const stream = await fetch(origin + '/open-island-dsh/events?' + new URLSearchParams(presence), {
-    headers: { cookie: 'oi-test=owner' }, signal: lifetime.signal,
+  const stream = await fetch(origin + '/api/open-island-dsh/events?' + new URLSearchParams(presence), {
+    headers: { cookie }, signal: lifetime.signal,
   })
   assert.equal(stream.status, 200)
   assert.match(stream.headers.get('content-type'), /text\/event-stream/)
@@ -266,7 +288,8 @@ test('dedicated HTTP focus channel coexists with the occupied API gateway and la
   assert.deepEqual(await native, { ok: true })
   await reader.cancel()
   await observer.dispose()
-  await assert.rejects(call('presence', presence))
+  const removed = await fetch(origin + '/api/open-island-dsh/events?' + new URLSearchParams(presence), { headers: { cookie } })
+  assert.equal(removed.status, 404)
   await assert.rejects(access(payload.web_focus_socket), { code: 'ENOENT' })
 })
 

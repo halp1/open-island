@@ -123,12 +123,6 @@ function browser(t, { focused = true, mini = false, autoSelect = true, composerT
   window.__ModuleLoader__ = { load: value => { module = value } }
   const ctx = {
     effect: callback => { cleanup = callback() },
-    connection: { rpc: { call: async (channel, endpoint, payload, signal) => {
-      assert.equal(channel, '/open-island-dsh')
-      assert.ok(['presence', 'ack'].includes(endpoint), 'Only event-driven presence and acknowledgements are allowed')
-      calls.push({ endpoint, payload: JSON.parse(JSON.stringify(payload)), signal })
-      return { ok: true, value: { ok: true } }
-    } } },
     uiWorkspace: { openSession: id => {
       opened.push(id)
       const target = entry(id)
@@ -152,6 +146,13 @@ function browser(t, { focused = true, mini = false, autoSelect = true, composerT
   runInNewContext(source, {
     window, document, location: { hash: '' }, crypto: { randomUUID: () => clientId },
     AbortController, EventSource, encodeURIComponent,
+    fetch: async (url, options) => {
+      assert.ok(url.startsWith('api/open-island-dsh/'))
+      const endpoint = url.split('/').at(-1)
+      assert.ok(['presence', 'ack'].includes(endpoint))
+      calls.push({ endpoint, payload: JSON.parse(options.body), signal: options.signal })
+      return { ok: true, json: async () => ({ ok: true }) }
+    },
     Date: class extends Date { static now() { return now } },
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
     requestAnimationFrame: callback => {
@@ -188,7 +189,7 @@ function browser(t, { focused = true, mini = false, autoSelect = true, composerT
 test('one persistent SSE stream registers on real events without idle network traffic or timers', async t => {
   const client = browser(t)
   assert.equal(client.streams.length, 1)
-  assert.equal(client.streams[0].url, `open-island-dsh/events?client_id=${clientId}&focused=true&focus_epoch=1`)
+  assert.equal(client.streams[0].url, `api/open-island-dsh/events?client_id=${clientId}&focused=true&focus_epoch=1`)
   assert.equal(client.calls.length, 0)
   client.streams[0].emit('open')
   assert.deepEqual(client.calls[0].payload, { client_id: clientId, focused: true, focus_epoch: 1 })

@@ -220,7 +220,7 @@ export function createSocketTransport(socketPath, { timeoutMs = 500, maxPending 
   }
 }
 
-const FOCUS_CHANNEL = '/open-island-dsh'
+const FOCUS_CHANNEL = '/api/open-island-dsh'
 const failure = error => ({ ok: false, error })
 const validId = value => typeof value === 'string' && value.length > 0
   && value.length <= 512 && !/[\u0000-\u001f\u007f]/.test(value)
@@ -377,7 +377,7 @@ export async function createFocusRelay({ hasSession, interactions, timeoutMs = 5
         return interactions.attach(socket, body)
       }
       if (body?.type === 'respond_interaction' && interactions) return reply(interactions.respond(body))
-      if (bytes <= 8192 && body?.type === 'focus_status' && Object.keys(body).length === 1) return reply({ ok: true, transport: 'sse', clients: clients.size, pending: !!pending })
+      if (bytes <= 8192 && body?.type === 'focus_status' && Object.keys(body).length === 1) return reply({ ok: true, transport: 'sse', channel: FOCUS_CHANNEL, clients: clients.size, pending: !!pending })
       if (bytes > 8192 || !body || !validId(body.session_id) || Object.keys(body).length !== 1) return reply(failure('invalid-request'))
       void request(body.session_id, Math.max(1, deadline - Date.now() - 20)).then(reply)
     })
@@ -739,60 +739,62 @@ export function apply(ctx, config = {}) {
         // than taking one optional snapshot that permanently loses chat routing.
         webCtx.inject(['connection', 'webServer'], focusCtx => {
           const connection = focusCtx.connection
-          // DSH's Gateway owns the sole /api interceptor. A dedicated channel
-          // mounts its authenticated HTTP prefix through Connection instead.
-          connection.rpc.handle(FOCUS_CHANNEL, async (endpoint, payload, signal, peer) => {
-            if (peer !== connection.browserPeer) return { ok: false, error: { code: 'FORBIDDEN', message: 'Owner browser required', details: {} } }
-            return { ok: true, value: await relay.rpc(endpoint, payload, signal) }
-          })
+          // Exact Fetch routes are composed before the Gateway interceptor and
+          // share its authenticated /api physical transport.
+          const admitBrowser = request => {
+            const admission = connection.admit(request)
+            return !('rejection' in admission) && admission.peer === connection.browserPeer
+          }
+          for (const endpoint of ['presence', 'ack']) {
+            connection.fetch.register({ path: FOCUS_CHANNEL + '/' + endpoint, methods: ['POST'], requestBody: 'buffered', fetch: async request => {
+              if (!admitBrowser(request)) return new Response(null, { status: 403 })
+              let body
+              try { body = await request.json() } catch { return Response.json(failure('invalid-request'), { status: 400 }) }
+              return Response.json(await relay.rpc(endpoint, body, request.signal))
+            } })
+          }
           const streams = new Set()
           focusCtx.effect(() => () => {
-            for (const response of streams) response.end()
+            for (const close of streams) close()
             streams.clear()
           }, 'open-island-dsh: push stream lifetime')
-          focusCtx.webServer.register({ kind: 'exact', path: FOCUS_CHANNEL + '/events', handler: (req, res) => {
-            const admission = connection.admit(req)
-            if ('rejection' in admission || admission.peer !== connection.browserPeer) {
-              res.writeHead('rejection' in admission ? admission.rejection : 403)
-              res.end()
-              return
-            }
-            if (req.method !== 'GET') {
-              res.writeHead(405)
-              res.end()
-              return
-            }
-            const query = new URL(req.url, 'http://localhost').searchParams
+          connection.fetch.register({ path: FOCUS_CHANNEL + '/events', methods: ['GET'], requestBody: 'buffered', fetch: async request => {
+            if (!admitBrowser(request)) return new Response(null, { status: 403 })
+            const query = new URL(request.url).searchParams
             const body = { client_id: query.get('client_id'), focused: query.get('focused') === 'true', focus_epoch: Number(query.get('focus_epoch')) }
             if (!validId(body.client_id) || !['true', 'false'].includes(query.get('focused'))
-              || !query.has('focus_epoch') || !Number.isSafeInteger(body.focus_epoch) || body.focus_epoch < 0) {
-              res.writeHead(400)
-              res.end()
-              return
+              || !query.has('focus_epoch') || !Number.isSafeInteger(body.focus_epoch) || body.focus_epoch < 0) return new Response(null, { status: 400 })
+            const encoder = new TextEncoder()
+            let disconnect
+            let closed = false
+            let control
+            const close = () => {
+              if (closed) return
+              closed = true
+              streams.delete(close)
+              request.signal.removeEventListener('abort', close)
+              disconnect?.()
+              try { control?.close() } catch {}
             }
-            const queued = []
-            const write = frame => {
-              if (res.destroyed || res.writableEnded || res.writableLength > 65536) throw new Error('closed push stream')
-              res.write(frame)
-            }
-            const disconnect = relay.subscribe(body, command => {
-              const frame = 'data: ' + JSON.stringify(command) + '\n\n'
-              if (res.headersSent) write(frame)
-              else queued.push(frame)
-            }, () => res.end())
+            const stream = new ReadableStream({
+              start(controller) {
+                control = controller
+                controller.enqueue(encoder.encode(': connected\n\n'))
+                disconnect = relay.subscribe(body, command => {
+                  if (closed || controller.desiredSize < 0) throw new Error('closed push stream')
+                  controller.enqueue(encoder.encode('data: ' + JSON.stringify(command) + '\n\n'))
+                }, close)
+              },
+              cancel: close,
+            }, { highWaterMark: 65536, size: chunk => chunk.byteLength })
             if (!disconnect) {
-              res.writeHead(503)
-              res.end()
-              return
+              close()
+              return new Response(null, { status: 503 })
             }
-            streams.add(res)
-            res.once('close', () => {
-              streams.delete(res)
-              disconnect()
-            })
-            res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
-            res.write(': connected\n\n')
-            for (const frame of queued) write(frame)
+            streams.add(close)
+            request.signal.addEventListener('abort', close, { once: true })
+            if (request.signal.aborted) close()
+            return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } })
           } })
         })
         const url = new URL(webCtx.webApp.getAdvertisedUrl())

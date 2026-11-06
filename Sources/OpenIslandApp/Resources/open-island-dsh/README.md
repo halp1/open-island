@@ -98,7 +98,7 @@ The owner-only diagnostic frame `{"type":"focus_status"}` reports the push trans
 
 ### Browser routing
 
-The relay uses a dedicated authenticated `/open-island-dsh` Connection channel with event-driven `presence` and `ack` RPC endpoints and one persistent `GET /open-island-dsh/events` Server-Sent Events stream. Connection mounts this HTTP prefix on the existing Web server. It waits for both Connection and WebServer readiness and does not compete for the sole `/api` interceptor already owned by DSH's Gateway. The host accepts only the existing browser owner Peer, not authenticated API principals. Acknowledgements must match the current random request ID and selected client ID.
+The relay registers exact `/api/open-island-dsh/presence` and `/api/open-island-dsh/ack` Fetch routes plus one persistent `GET /api/open-island-dsh/events` Server-Sent Events stream. These use Connection's authenticated `/api` HTTP carrier and are composed before its Gateway fallback. They do not take the sole `/api` RPC interceptor or register a root-path channel that the static Web app can shadow. The host accepts only the existing browser owner Peer, not authenticated API principals. Acknowledgements must match the current random request ID and selected client ID.
 
 Ordinary browser tabs and installed app windows both register. Mini windows and mini previews are excluded because they do not own a full workspace. Navigation does not require PWA display mode or document focus.
 
