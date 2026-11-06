@@ -90,7 +90,7 @@ The parent directory is owned by the host user with mode `0700`. Its socket has 
 {"session_id":"target-session-id"}
 ```
 
-Read one response line, either `{"ok":true}` or `{"ok":false,"error":"safe-code"}`. Error codes are `invalid-request`, `not-found`, `no-client`, `timeout`, `busy`, `disposed`, `superseded`, and `focus-failed`. Input is capped at 8 KiB, with at most 16 local connections and 16 registered clients. Requests finish within 5.8 seconds from connection acceptance. New valid requests replace older focus work instead of queuing stale clicks. Unknown and disposed host sessions cannot be opened.
+Read one response line, either `{"ok":true}` or `{"ok":false,"error":"safe-code"}`. Error codes are `invalid-request`, `not-found`, `no-client`, `timeout`, `busy`, `disposed`, `superseded`, and `focus-failed`. Input is capped at 8 KiB, with at most 16 local connections and 16 registered clients. Requests finish within 5.8 seconds from connection acceptance. New valid requests replace older focus work instead of queuing stale clicks. The selected web view loads stored history and rejects missing or failed session opens, even when no host Agent was already loaded.
 
 The listener is unreferenced so it cannot keep a CLI process alive. Disposal closes connections and polls. Node removes its bound socket on close, then the companion removes only its verified own empty directory. It never scans for sockets or recursively removes directories. The private random parent prevents replacement by other users. Processes running as the same user remain inside the local trust boundary, including Node's automatic unlink behavior.
 
@@ -98,11 +98,11 @@ The listener is unreferenced so it cannot keep a CLI process alive. Disposal clo
 
 The relay intercepts only its `open-island-dsh/poll`, `open-island-dsh/ack`, and `open-island-dsh/leave` endpoints on the existing authenticated `/api` Connection channel. Both browser calls and host registration use that shared physical transport, not a separate logical channel that the Web carrier does not mount. It does not create another HTTP server. The host accepts only the existing browser owner Peer, not authenticated API principals. Acknowledgements must match the current random request ID and selected client ID.
 
-Only standalone, fullscreen, or minimal-ui display modes register. Fullscreen is necessary because DSH's shipped manifest requests it. Mini windows, mini previews, and standard browser display mode are excluded. Browser display-mode APIs cannot attest installed application identity, so native installed-app matching and activation remain necessary.
+Ordinary browser tabs and installed app windows both register. Mini windows and mini previews are excluded because they do not own a full workspace. Navigation does not require PWA display mode or document focus.
 
-Clients report focus epochs through one-second polls. The host selects the most recently focused eligible client, never broadcasts to all tabs, and expires registrations after 3.5 seconds without a poll. A cold client can register while a request waits. Once delivered, a request is not redirected to a different client.
+Clients report focus epochs through one-second polls. The host prefers a focused client, then the most recently focused or polled eligible view, never broadcasts to all tabs, and expires registrations after 3.5 seconds without a poll. A cold client can register while a request waits. Once delivered, a request is not redirected to a different client.
 
-The client calls public `uiWorkspace.openSession(id)`, borrows `sessions.scope(id)`, and calls `conversation.input.for(scope).focus()`. It yields to rendering and retries for a mounted editor. Success requires the target to retain its public `mainView` reference, a focused document, and the composer to hold keyboard focus. Newer selections invalidate older asynchronous focus work. Drafts are never modified.
+The client calls public `uiWorkspace.openSession(id)` and acknowledges only when the target owns its public `mainView` reference and its session snapshot reports opened history. A missing session or history error fails the request. Composer focus is best effort when the document is focused, not a navigation prerequisite. Newer selections invalidate older asynchronous work. Drafts are never modified.
 
 ## Interactive decision protocol
 
