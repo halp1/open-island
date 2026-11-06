@@ -220,8 +220,7 @@ export function createSocketTransport(socketPath, { timeoutMs = 500, maxPending 
   }
 }
 
-const FOCUS_CHANNEL = '/api'
-const FOCUS_PREFIX = 'open-island-dsh/'
+const FOCUS_CHANNEL = '/open-island-dsh'
 const failure = error => ({ ok: false, error })
 const validId = value => typeof value === 'string' && value.length > 0
   && value.length <= 512 && !/[\u0000-\u001f\u007f]/.test(value)
@@ -743,13 +742,14 @@ export function apply(ctx, config = {}) {
         if (cancelled) return
         // Connection may mount after WebApp. Observe its service lifetime rather
         // than taking one optional snapshot that permanently loses chat routing.
-        webCtx.inject(['connection'], focusCtx => {
+        webCtx.inject(['connection', 'webServer'], focusCtx => {
           const connection = focusCtx.connection
-          focusCtx.effect(() => connection.rpc.intercept(FOCUS_CHANNEL,
-            endpoint => endpoint.startsWith(FOCUS_PREFIX), async (endpoint, payload, signal, peer) => {
-              if (peer !== connection.browserPeer) return { ok: false, error: { code: 'FORBIDDEN', message: 'Owner browser required', details: {} } }
-              return { ok: true, value: await relay.rpc(endpoint.slice(FOCUS_PREFIX.length), payload, signal) }
-            }), 'open-island-dsh: authenticated browser focus')
+          // DSH's Gateway owns the sole /api interceptor. A dedicated channel
+          // mounts its authenticated HTTP prefix through Connection instead.
+          focusCtx.effect(() => connection.rpc.handle(FOCUS_CHANNEL, async (endpoint, payload, signal, peer) => {
+            if (peer !== connection.browserPeer) return { ok: false, error: { code: 'FORBIDDEN', message: 'Owner browser required', details: {} } }
+            return { ok: true, value: await relay.rpc(endpoint, payload, signal) }
+          }), 'open-island-dsh: authenticated browser focus')
         })
         const url = new URL(webCtx.webApp.getAdvertisedUrl())
         const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)

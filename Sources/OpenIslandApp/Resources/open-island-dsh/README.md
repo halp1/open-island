@@ -96,7 +96,7 @@ The listener is unreferenced so it cannot keep a CLI process alive. Disposal clo
 
 ### Browser routing
 
-The relay intercepts only its `open-island-dsh/poll`, `open-island-dsh/ack`, and `open-island-dsh/leave` endpoints on the existing authenticated `/api` Connection channel. Both browser calls and host registration use that shared physical transport, not a separate logical channel that the Web carrier does not mount. It does not create another HTTP server. The host accepts only the existing browser owner Peer, not authenticated API principals. Acknowledgements must match the current random request ID and selected client ID.
+The relay uses a dedicated authenticated `/open-island-dsh` Connection channel with `poll`, `ack`, and `leave` endpoints. Connection mounts this HTTP prefix on the existing Web server. It waits for both Connection and WebServer readiness and does not compete for the sole `/api` interceptor already owned by DSH's Gateway. The host accepts only the existing browser owner Peer, not authenticated API principals. Acknowledgements must match the current random request ID and selected client ID.
 
 Ordinary browser tabs and installed app windows both register. Mini windows and mini previews are excluded because they do not own a full workspace. Navigation does not require PWA display mode or document focus.
 

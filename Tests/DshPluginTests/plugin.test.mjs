@@ -157,7 +157,8 @@ async function installedRuntime() {
     const { SessionProjectionRegistry } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session-projection')).href)
     const { HostConnectionService } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection')).href)
     const { installConnection } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection/client')).href)
-    return { Context, SessionStore, Session, AgentRegistry, SessionProjectionRegistry, HostConnectionService, installConnection }
+    const { WebServer } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-host-webserver')).href)
+    return { Context, SessionStore, Session, AgentRegistry, SessionProjectionRegistry, HostConnectionService, installConnection, WebServer }
   } catch (error) {
     if (process.env.DSH_PACKAGE_ROOT) throw error
     return undefined
@@ -182,10 +183,10 @@ async function registerFixtureRoots(ctx) {
   ctx.effect(() => () => { for (const detach of owners.values()) detach() }, 'fixture root lifetimes')
 }
 
-test('real shared HTTP transport routes native chat jumps after late Connection startup', {
+test('dedicated HTTP focus channel coexists with the occupied API gateway and late Connection startup', {
   skip: !runtime && 'Set DSH_PACKAGE_ROOT for real Cordis coverage',
 }, async t => {
-  const { Context, SessionStore, HostConnectionService, installConnection } = runtime
+  const { Context, SessionStore, HostConnectionService, installConnection, WebServer } = runtime
   const receiver = await bridge(t)
   const ctx = new Context()
   const client = new Context()
@@ -202,22 +203,25 @@ test('real shared HTTP transport routes native chat jumps after late Connection 
   await eventually(() => receiver.lines.some(line => line.command.dshHook.web_focus_socket))
   const payload = receiver.lines.find(line => line.command.dshHook.web_focus_socket).command.dshHook
   assert.equal((await lstat(payload.web_focus_socket)).mode & 0o777, 0o600)
-  // The carrier admits the Peer before dispatch. This test uses the real
-  // Connection caller, envelopes and /api dispatcher without live credentials.
-  const host = new HostConnectionService(ctx, ['127.0.0.1'], {})
-  const shared = host.createSharedFetchHandler('/api')
-  let peer = host.browserPeer
-  installConnection(client, { transport: { fetch: (url, init) => shared.fetch(
-    new Request(new URL(url, 'http://127.0.0.1'), init), peer
-  ) } })
+  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 }).inertia
+  const origin = ctx.webServer.getOrigin()
+  const host = new HostConnectionService(ctx, ['127.0.0.1'], {
+    isAuthenticated: request => new Headers(request.headers).get('cookie') === 'oi-test=owner',
+    authenticateApi: () => undefined,
+  })
+  // DSH's real Gateway owns the only /api interceptor. The focus feature
+  // must mount its own authenticated channel, not take that shared seat.
+  host.rpc.intercept('/api', () => true, async () => ({ ok: true, value: 'gateway' }))
+  installConnection(client, { transport: { fetch: (url, init) => {
+    const headers = new Headers(init?.headers)
+    headers.set('cookie', 'oi-test=owner')
+    return fetch(new URL(url, origin), { ...init, headers })
+  } } })
   await delay(0)
-  const call = (endpoint, body, signal) => client.connection.rpc.call('/api', `open-island-dsh/${endpoint}`, body, signal)
-  const presence = { client_id: 'pwa', standalone: true, focused: true, focus_epoch: 1 }
-  peer = host.createPeer({ principal: { kind: 'owner' } })
-  const denied = await call('poll', presence)
-  assert.equal(denied.ok, false)
-  assert.equal(denied.error.code, 'FORBIDDEN')
-  peer = host.browserPeer
+  const call = (endpoint, body, signal) => client.connection.rpc.call('/open-island-dsh', endpoint, body, signal)
+  const presence = { client_id: 'view', standalone: true, focused: false, focus_epoch: 0 }
+  const denied = await fetch(origin + '/open-island-dsh/poll', { method: 'POST', body: '{}' })
+  assert.equal(denied.status, 401)
   const routed = call('poll', presence)
   const native = new Promise((resolve, reject) => {
     const socket = connect(payload.web_focus_socket, () => socket.write(JSON.stringify({ session_id: 'stored-session-not-resident' }) + String.fromCharCode(10)))
