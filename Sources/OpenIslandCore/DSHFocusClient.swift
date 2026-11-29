@@ -33,7 +33,7 @@ public enum DSHFocusError: Error, LocalizedError, Equatable {
         case .rejected(let code):
             switch code {
             case "not-found": "This conversation is no longer loaded in DSH."
-            case "no-client": "Open the installed DSH Web app and reload it after updating the plugin."
+            case "no-client": "Open a DSH browser tab or app window and reload it after updating the plugin."
             case "busy", "superseded": "Another conversation jump replaced this request."
             default: "DSH could not focus the selected conversation."
             }

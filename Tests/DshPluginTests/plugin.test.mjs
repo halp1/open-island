@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { createServer } from 'node:net'
+import { createServer, connect } from 'node:net'
 import { mkdtemp, rm, lstat, access } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -155,7 +155,10 @@ async function installedRuntime() {
     const { default: SessionStore, Session } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session')).href)
     const { AgentRegistry } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-agent')).href)
     const { SessionProjectionRegistry } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session-projection')).href)
-    return { Context, SessionStore, Session, AgentRegistry, SessionProjectionRegistry }
+    const ConnectionPlugin = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection')).href)
+        const { installConnection } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection/client')).href)
+    const { WebServer } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-host-webserver')).href)
+    return { Context, SessionStore, Session, AgentRegistry, SessionProjectionRegistry, installConnection, WebServer, ConnectionPlugin }
   } catch (error) {
     if (process.env.DSH_PACKAGE_ROOT) throw error
     return undefined
@@ -180,43 +183,113 @@ async function registerFixtureRoots(ctx) {
   ctx.effect(() => () => { for (const detach of owners.values()) detach() }, 'fixture root lifetimes')
 }
 
-test('optional web services advertise only ready private endpoints and restrict RPC to the browser owner', {
+test('exact API push routes coexist with the occupied gateway and root-path 405 handler', {
   skip: !runtime && 'Set DSH_PACKAGE_ROOT for real Cordis coverage',
 }, async t => {
-  const { Context, SessionStore } = runtime
+  const { Context, SessionStore, installConnection, WebServer, ConnectionPlugin } = runtime
   const receiver = await bridge(t)
   const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
+  const client = new Context()
+  t.after(async () => {
+    await client.fiber.dispose()
+    await ctx.fiber.dispose()
+  })
   await ctx.plugin(SessionStore).inertia
   await registerFixtureRoots(ctx)
   ctx.sessions.create('web-session', { meta: { cwd: '/workspace' } })
-  const browserPeer = { principal: { kind: 'owner' } }
-  let handler
-  let unregistered = false
-  ctx.provide('connection', {
-    browserPeer,
-    rpc: { handle: (_channel, callback) => {
-      handler = callback
-      return async () => { unregistered = true }
-    } },
-  })
-  ctx.provide('webApp', { getAdvertisedUrl: () => 'http://127.0.0.1:3080/?ignored=not-a-credential' })
+  ctx.provide('webApp', { getAdvertisedUrl: () => 'http://127.0.0.1:3080/' })
   const observer = ctx.plugin(plugin, { socketPath: receiver.path })
   await observer.inertia
   await eventually(() => receiver.lines.some(line => line.command.dshHook.web_focus_socket))
   const payload = receiver.lines.find(line => line.command.dshHook.web_focus_socket).command.dshHook
-  assert.equal(payload.web_origin, 'http://127.0.0.1:3080/')
   assert.equal((await lstat(payload.web_focus_socket)).mode & 0o777, 0o600)
-  const request = { client_id: 'pwa', standalone: true, focused: true, focus_epoch: 1 }
-  const denied = await handler('poll', request, new AbortController().signal, { principal: { kind: 'api' } })
-  assert.equal(denied.ok, false)
-  assert.equal(denied.error.code, 'FORBIDDEN')
-  const cancellation = new AbortController()
-  const poll = handler('poll', request, cancellation.signal, browserPeer)
-  cancellation.abort()
-  assert.equal((await poll).ok, true)
+  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 }).inertia
+  const origin = ctx.webServer.getOrigin()
+  const records = new Map()
+  ctx.provide('credentials', { modifyRecord: async (key, update) => {
+    const next = await update(records.get(key))
+    if (next !== undefined) records.set(key, next)
+    return records.get(key)
+  } })
+  await ctx.plugin(ConnectionPlugin).inertia
+  const host = ctx.connection
+  host.rpc.intercept('/api', () => true, async () => ({ ok: true, value: 'gateway' }))
+  ctx.webServer.register({ kind: 'exact', path: '/', handler: (req, res) => {
+    if (host.authorizeIndex(req, res)) res.end('owner')
+  } })
+  // Reproduce the deployed app's 405 outside its API transport.
+  ctx.webServer.register({ kind: 'prefix', path: '/open-island-dsh', handler: (_req, res) => {
+    res.writeHead(405)
+    res.end()
+  } })
+  const login = await fetch(host.authenticatedUrl(origin + '/'), { redirect: 'manual' })
+  assert.equal(login.status, 303)
+  const cookie = login.headers.get('set-cookie').split(';')[0]
+  installConnection(client, { transport: { fetch: (url, init) => {
+    const headers = new Headers(init?.headers)
+    headers.set('cookie', cookie)
+    return fetch(new URL(url, origin), { ...init, headers })
+  } } })
+  await delay(0)
+  const gateway = await client.connection.rpc.call('/api', 'gateway-check', {})
+  assert.equal(gateway.ok, true)
+  assert.equal(gateway.value, 'gateway')
+  const call = async (endpoint, body) => {
+    const response = await fetch(origin + '/api/open-island-dsh/' + endpoint, {
+      method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })
+    if (!response.ok) throw new Error('HTTP ' + response.status)
+    return response.json()
+  }
+  const presence = { client_id: 'view', focused: false, focus_epoch: 0 }
+  const denied = await fetch(origin + '/api/open-island-dsh/events?' + new URLSearchParams(presence))
+  assert.equal(denied.status, 401)
+  const lifetime = new AbortController()
+  t.after(() => lifetime.abort())
+  const stream = await fetch(origin + '/api/open-island-dsh/events?' + new URLSearchParams(presence), {
+    headers: { cookie }, signal: lifetime.signal,
+  })
+  assert.equal(stream.status, 200)
+  assert.match(stream.headers.get('content-type'), /text\/event-stream/)
+  const reader = stream.body.getReader()
+  const routed = (async () => {
+    let text = ''
+    const decoder = new TextDecoder()
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) throw new Error('Push stream ended before navigation')
+      text += decoder.decode(value, { stream: true })
+      let separator
+      while ((separator = text.indexOf('\n\n')) >= 0) {
+        const frame = text.slice(0, separator)
+        text = text.slice(separator + 2)
+        const data = frame.split('\n').find(line => line.startsWith('data: '))
+        if (data) return JSON.parse(data.slice(6))
+      }
+    }
+  })()
+  const native = new Promise((resolve, reject) => {
+    const socket = connect(payload.web_focus_socket, () => socket.write(JSON.stringify({ session_id: 'stored-session-not-resident' }) + String.fromCharCode(10)))
+    t.after(() => socket.destroy())
+    let received = ''
+    socket.on('error', reject)
+    socket.on('data', chunk => {
+      received += chunk
+      if (received.includes(String.fromCharCode(10))) {
+        resolve(JSON.parse(received.trim()))
+        socket.destroy()
+      }
+    })
+  })
+  const command = await routed
+  assert.equal(command.session_id, 'stored-session-not-resident')
+  assert.equal(ctx.sessions.get(command.session_id), undefined)
+  await call('ack', { client_id: presence.client_id, request_id: command.request_id, ok: true })
+  assert.deepEqual(await native, { ok: true })
+  await reader.cancel()
   await observer.dispose()
-  assert.equal(unregistered, true)
+  const removed = await fetch(origin + '/api/open-island-dsh/events?' + new URLSearchParams(presence), { headers: { cookie } })
+  assert.equal(removed.status, 404)
   await assert.rejects(access(payload.web_focus_socket), { code: 'ENOENT' })
 })
 

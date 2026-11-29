@@ -72,18 +72,17 @@ struct DSHWebJumpService {
         let matching = installations().filter { $0.origin == origin }
         let runningURLs = Set(runningApps().map { $0.standardizedFileURL })
         let running = matching.filter { runningURLs.contains($0.applicationURL.standardizedFileURL) }
-        let selected: DSHPWAInstallation
+        let selected: DSHPWAInstallation?
         if running.count == 1 {
             selected = running[0]
         } else if matching.count == 1 {
             selected = matching[0]
-        } else if matching.isEmpty {
-            throw DSHWebJumpError.pwaNotInstalled
         } else {
-            throw DSHWebJumpError.ambiguousPWA
+            selected = nil
         }
-        // No URL is opened here. The installed PWA retains its own login state.
-        try activate(selected.applicationURL)
+        // Keep existing window activation when available, but selecting a chat
+        // in an already-open browser tab must not require an installed PWA.
+        if let selected { try? activate(selected.applicationURL) }
         try Task.checkCancellation()
         try focus(web)
         return "Focused the DSH Web conversation."
