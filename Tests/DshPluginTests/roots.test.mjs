@@ -126,9 +126,13 @@ test('published registry excludes children before and after registration, suppre
     nativeApprovals += 1
     return 'rejected'
   })
+  // Hosts before 0.2.2-rc.5 track runtime parentage in the registry (`roots()`),
+  // so a child may carry no durable metadata. Newer registries have no lineage:
+  // a child is only ever identified by its durable subagent session header.
+  const lineage = typeof ctx.agents.roots === 'function'
   const children = []
   for (let index = 0; index < 4; index += 1) {
-    const session = ctx.sessions.create(`child-${index}`, { meta: index % 2 === 0
+    const session = ctx.sessions.create(`child-${index}`, { meta: index % 2 === 0 || !lineage
       ? { origin: 'subagent', delegationDepth: 1, parentSession: root.id } : {} })
     const child = { id: session.id, session, ctx }
     const detach = ctx.agents.enter(child, root)
@@ -144,9 +148,14 @@ test('published registry excludes children before and after registration, suppre
   const resumed = { id: resumedSession.id, session: resumedSession, ctx }
   await ctx.agents.register(resumed)
   resumedSession.append('turn/start', { turn: 1 })
-  // Runtime-root admission allows this public service call, but durable child
+  // Lineage hosts admit this runtime root through the public service; newer
+  // hosts reject the durable child there. Either way durable child
   // classification must still delegate without creating an Open Island card.
-  assert.deepEqual(await ctx.userQuestions.ask({ agent: resumed, questions }), answer)
+  if (lineage) assert.deepEqual(await ctx.userQuestions.ask({ agent: resumed, questions }), answer)
+  else {
+    await assert.rejects(ctx.userQuestions.ask({ agent: resumed, questions }), { code: 'DELEGATED_CALLER' })
+    assert.deepEqual(await ctx.waterfall(scopeTarget(resumed, resumed), 'user-questions/request', { agent: resumed, questions }, () => assert.fail('Native question missing')), answer)
+  }
   for (const child of children) {
     await assert.rejects(ctx.userQuestions.ask({ agent: child, questions }), { code: 'DELEGATED_CALLER' })
     assert.deepEqual(await ctx.waterfall(scopeTarget(child, child), 'user-questions/request', { agent: child, questions }, () => assert.fail('Native question missing')), answer)
@@ -187,6 +196,8 @@ test('published registry excludes children before and after registration, suppre
   assert.ok(!JSON.stringify(hooks).includes('child-private'))
 
   // Reclassify a previously tracked session with public ownership primitives.
+  // Only registries with runtime lineage can move a live session under a parent.
+  if (!lineage) return await host.dispose()
   const changingSession = ctx.sessions.create('late-child-classification')
   const changing = { id: changingSession.id, session: changingSession, ctx }
   const detachRoot = ctx.agents.enter(changing, undefined)

@@ -652,6 +652,10 @@ export function apply(ctx, config = {}) {
     const registry = ctx.get('agents')
     const agent = registry?.get(session.id)
     if (!agent || agent.session !== session) return { kind: 'unknown' }
+    // DSH 0.2.2-rc.5 removed registry lineage (`roots()`). Children are then
+    // identified only by the durable subagent header excluded above, matching
+    // the host's own delegated-caller check.
+    if (typeof registry.roots !== 'function') return { kind: 'root', agent }
     return { kind: registry.roots().includes(agent) ? 'root' : 'child', agent }
   }
   function isRootAgent(agent) {
