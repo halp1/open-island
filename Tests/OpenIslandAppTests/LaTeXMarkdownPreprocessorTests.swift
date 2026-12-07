@@ -34,6 +34,22 @@ final class LaTeXMarkdownPreprocessorTests: XCTestCase {
         XCTAssertTrue(output.contains("![y = 2](latex://inline/"))
     }
 
+    func testUnclosedStreamingFenceProtectsCodeThroughEndOfInput() {
+        for fence in ["```sh", "~~~sh", "  ````sh"] {
+            let input = "Equation $x + 1$\n\n\(fence)\necho '$a + b$'\n"
+            let output = LaTeXMarkdownPreprocessor.preprocess(input)
+            XCTAssertTrue(output.contains("![x + 1](latex://inline/"))
+            XCTAssertTrue(output.hasSuffix("\(fence)\necho '$a + b$'\n"))
+        }
+    }
+
+    func testFenceOnlyClosesOnMatchingLineWithEnoughMarkers() {
+        let code = "````sh\necho '```` $a + b$'\n```\n~~~~\necho '$c + d$'\n`````\n"
+        let output = LaTeXMarkdownPreprocessor.preprocess(code + "Equation $x + 1$")
+        XCTAssertTrue(output.hasPrefix(code))
+        XCTAssertTrue(output.contains("![x + 1](latex://inline/"))
+    }
+
     func testInlineCodeProtection() {
         let input = "Inline code `$x` should stay code, but $y = 1$ is math."
         let output = LaTeXMarkdownPreprocessor.preprocess(input)

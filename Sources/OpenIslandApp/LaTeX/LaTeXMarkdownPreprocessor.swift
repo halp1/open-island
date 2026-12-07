@@ -8,8 +8,13 @@ public enum LaTeXMarkdownPreprocessor {
         }
 
         var result = ""
-        let codePattern = #"(`{3,}|~{3,})[\s\S]*?\1|`+[^`\n]+`+"#
-        guard let codeRegex = try? NSRegularExpression(pattern: codePattern) else {
+        // A streaming response may not have emitted its closing fence yet.
+        let codePattern = [
+            #"^ {0,3}(`{3,})(?!`)[^`\r\n]*\R[\s\S]*?(?:^ {0,3}\1`*[ \t]*$|\z)"#,
+            #"^ {0,3}(~{3,})[^\r\n]*\R[\s\S]*?(?:^ {0,3}\2~*[ \t]*$|\z)"#,
+            #"`+[^`\n]+`+"#
+        ].joined(separator: "|")
+        guard let codeRegex = try? NSRegularExpression(pattern: codePattern, options: [.anchorsMatchLines]) else {
             return markdown
         }
 
