@@ -12,7 +12,8 @@ public enum LaTeXMarkdownPreprocessor {
         let codePattern = [
             #"^ {0,3}(`{3,})(?!`)[^`\r\n]*\R[\s\S]*?(?:^ {0,3}\1`*[ \t]*$|\z)"#,
             #"^ {0,3}(~{3,})[^\r\n]*\R[\s\S]*?(?:^ {0,3}\2~*[ \t]*$|\z)"#,
-            #"`+[^`\n]+`+"#
+            // Capture 3 is the entire opening run, not a prefix of a longer run.
+            #"(?<!`)(`+)(?!`)[^\r\n]*?(?<!`)\3(?!`)"#
         ].joined(separator: "|")
         guard let codeRegex = try? NSRegularExpression(pattern: codePattern, options: [.anchorsMatchLines]) else {
             return markdown

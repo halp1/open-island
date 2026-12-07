@@ -69,6 +69,17 @@ final class LaTeXMarkdownPreprocessorTests: XCTestCase {
         XCTAssertTrue(output.contains("![y = 1](latex://inline/"))
     }
 
+    func testInlineCodeRequiresMatchingBacktickRunLengths() throws {
+        let code = "``echo `$not math$` and $also not math$``"
+        let output = LaTeXMarkdownPreprocessor.preprocess(code + " then $x + 1$")
+        XCTAssertTrue(output.hasPrefix(code))
+        let parsed = try AttributedString(markdown: output)
+        XCTAssertEqual(parsed.runs.compactMap { $0.imageURL }.count, 1)
+
+        let unmatched = LaTeXMarkdownPreprocessor.preprocess("A ` marker, $x + 1$, and `` two markers.")
+        XCTAssertTrue(unmatched.contains("![x + 1](latex://inline/"))
+    }
+
     func testCurrencyPreserved() {
         let input = "This costs $50 and that costs $10.99 or $5k."
         let output = LaTeXMarkdownPreprocessor.preprocess(input)
