@@ -15,6 +15,18 @@ final class LaTeXMarkdownPreprocessorTests: XCTestCase {
         XCTAssertTrue(output.contains("![x + y = z](latex://inline/"))
     }
 
+    func testInlineMathWithUnbalancedBracketsSurvivesMarkdownParsing() throws {
+        for formula in [#"\left. x \right]"#, #"\left[ x \right."#] {
+            let output = LaTeXMarkdownPreprocessor.preprocess("$\(formula)$")
+            let parsed = try AttributedString(markdown: output)
+            let url = try XCTUnwrap(parsed.runs.compactMap { $0.imageURL }.first)
+            let payload = String(url.path.dropFirst())
+            XCTAssertEqual(url.scheme, "latex")
+            XCTAssertEqual(Data(base64Encoded: payload), Data(formula.utf8))
+            XCTAssertEqual(String(parsed.characters), formula)
+        }
+    }
+
     func testDisplayMathTransformation() {
         let input = "Display:\n$$\n\\sum x\n$$\nDone."
         let output = LaTeXMarkdownPreprocessor.preprocess(input)

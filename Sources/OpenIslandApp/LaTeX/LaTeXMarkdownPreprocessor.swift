@@ -83,7 +83,11 @@ public enum LaTeXMarkdownPreprocessor {
                     }
                     
                     let base64 = Data(content.utf8).base64EncodedString()
-                    let replacement = "![\(content)](latex://inline/\(base64))"
+                    let label = content
+                        .replacingOccurrences(of: "\\", with: "\\\\")
+                        .replacingOccurrences(of: "[", with: "\\[")
+                        .replacingOccurrences(of: "]", with: "\\]")
+                    let replacement = "![\(label)](latex://inline/\(base64))"
                     processed = (processed as NSString).replacingCharacters(in: match.range, with: replacement)
                 }
             }
