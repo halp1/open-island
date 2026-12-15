@@ -71,7 +71,8 @@ public struct SessionState: Equatable, Sendable {
                 sessionsByID.removeValue(forKey: payload.sessionID)
                 return
             }
-            let preservedFirstSeenAt = sessionsByID[payload.sessionID]?.firstSeenAt
+            let previous = sessionsByID[payload.sessionID]
+            let previousAntigravity = previous?.antigravityMetadata
             var session = AgentSession(
                 id: payload.sessionID,
                 title: payload.title,
@@ -81,7 +82,7 @@ public struct SessionState: Equatable, Sendable {
                 phase: payload.initialPhase,
                 summary: payload.summary,
                 updatedAt: payload.timestamp,
-                firstSeenAt: preservedFirstSeenAt,
+                firstSeenAt: previous?.firstSeenAt,
                 jumpTarget: payload.jumpTarget,
                 codexMetadata: payload.codexMetadata?.isEmpty == true ? nil : payload.codexMetadata,
                 claudeMetadata: payload.claudeMetadata?.isEmpty == true ? nil : payload.claudeMetadata,
@@ -89,7 +90,8 @@ public struct SessionState: Equatable, Sendable {
                 openCodeMetadata: payload.openCodeMetadata?.isEmpty == true ? nil : payload.openCodeMetadata,
                 cursorMetadata: payload.cursorMetadata?.isEmpty == true ? nil : payload.cursorMetadata,
                 piMetadata: payload.piMetadata?.isEmpty == true ? nil : payload.piMetadata,
-                hermesMetadata: payload.hermesMetadata?.isEmpty == true ? nil : payload.hermesMetadata
+                hermesMetadata: payload.hermesMetadata?.isEmpty == true ? nil : payload.hermesMetadata,
+                antigravityMetadata: payload.antigravityMetadata?.preserving(previousAntigravity) ?? previousAntigravity
             )
             session.isRemote = payload.isRemote
             session.isHookManaged = payload.origin == .live
@@ -130,6 +132,9 @@ public struct SessionState: Equatable, Sendable {
                 }
             }
 
+            if let metadata = payload.antigravityMetadata {
+                session.antigravityMetadata = metadata.preserving(session.antigravityMetadata)
+            }
             session.updatedAt = payload.timestamp
             upsert(session)
 
@@ -169,6 +174,9 @@ public struct SessionState: Equatable, Sendable {
             session.updatedAt = payload.timestamp
             if payload.isSessionEnd == true {
                 session.isSessionEnded = true
+            }
+            if let metadata = payload.antigravityMetadata {
+                session.antigravityMetadata = metadata.preserving(session.antigravityMetadata)
             }
             upsert(session)
 
@@ -485,6 +493,24 @@ public struct SessionState: Equatable, Sendable {
             // cleaned up.
             if session.isHookManaged {
                 if session.isSessionEnded {
+                    continue
+                }
+
+                if session.tool == .antigravity {
+                    let wasAlive = session.isProcessAlive
+                    if aliveSessionIDs.contains(id) {
+                        session.processNotSeenCount = 0
+                        session.isProcessAlive = true
+                    } else {
+                        session.processNotSeenCount = min(2, session.processNotSeenCount + 1)
+                        if session.processNotSeenCount == 2 {
+                            session.markAntigravityDisconnected()
+                        }
+                    }
+                    if session.isProcessAlive != wasAlive {
+                        changed.insert(id)
+                    }
+                    upsert(session)
                     continue
                 }
 

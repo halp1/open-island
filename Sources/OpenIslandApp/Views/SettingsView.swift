@@ -424,6 +424,7 @@ struct SetupSettingsPane: View {
     @State private var confirmingUninstallCodebuddy = false
     @State private var confirmingUninstallCursor = false
     @State private var confirmingUninstallGemini = false
+    @State private var confirmingUninstallAntigravity = false
     @State private var confirmingUninstallKimi = false
     @State private var confirmingUninstallGrok = false
     @State private var confirmingUninstallZcode = false
@@ -481,6 +482,7 @@ struct SetupSettingsPane: View {
                 hookRow(
                     name: "OpenCode",
                     installed: model.openCodePluginInstalled,
+                    updateAvailable: !model.openCodePluginCurrent,
                     busy: model.isOpenCodeSetupBusy,
                     requiresBinary: false,
                     configLocationURL: model.openCodePluginStatus?.configURL,
@@ -597,6 +599,25 @@ struct SetupSettingsPane: View {
                     Button(lang.t("settings.general.cancel"), role: .cancel) {}
                 } message: {
                     Text("This will remove Open Island hooks from ~/.gemini/settings.json.")
+                }
+
+                hookRow(
+                    name: "Antigravity",
+                    installed: model.antigravityHasManagedDefinition,
+                    updateAvailable: model.antigravityHookUpdateAvailable,
+                    busy: model.isAntigravityHookSetupBusy,
+                    configLocationURL: model.antigravityHookStatus?.hooksURL ?? model.antigravityHookConfigURL,
+                    installAction: { model.installAntigravityHooks() },
+                    uninstallAction: { confirmingUninstallAntigravity = true }
+                )
+                .onAppear { model.refreshAntigravityHookStatus() }
+                .alert(lang.t("settings.general.uninstallConfirmTitle"), isPresented: $confirmingUninstallAntigravity) {
+                    Button(lang.t("settings.general.uninstallConfirmAction"), role: .destructive) {
+                        model.uninstallAntigravityHooks()
+                    }
+                    Button(lang.t("settings.general.cancel"), role: .cancel) {}
+                } message: {
+                    Text("This will remove Open Island's managed hook from ~/.gemini/config/hooks.json.")
                 }
 
                 hookRow(
@@ -790,13 +811,14 @@ struct SetupSettingsPane: View {
                 Button(lang.t("setup.installAll")) {
                     if !model.claudeHooksInstalled { model.installClaudeHooks() }
                     if !model.codexHooksInstalled { model.installCodexHooks() }
-                    if !model.openCodePluginInstalled { model.installOpenCodePlugin() }
+                    if !model.openCodePluginCurrent { model.installOpenCodePlugin() }
                     if !model.qoderHooksInstalled { model.installQoderHooks() }
                     if !model.qwenCodeHooksInstalled { model.installQwenCodeHooks() }
                     if !model.factoryHooksInstalled { model.installFactoryHooks() }
                     if !model.codebuddyHooksInstalled { model.installCodebuddyHooks() }
                     if !model.cursorHooksInstalled { model.installCursorHooks() }
                     if !model.geminiHooksInstalled { model.installGeminiHooks() }
+                    if !model.antigravityHooksInstalled { model.installAntigravityHooks() }
                     if !model.kimiHooksInstalled { model.installKimiHooks() }
                     if !model.grokHooksInstalled { model.installGrokHooks() }
                     if !model.zcodeHooksInstalled { model.installZcodeHooks() }
@@ -863,11 +885,11 @@ struct SetupSettingsPane: View {
     }
 
     private var allReady: Bool {
-        model.claudeHooksInstalled && model.codexHooksInstalled && model.openCodePluginInstalled
+        model.claudeHooksInstalled && model.codexHooksInstalled && model.openCodePluginCurrent
             && model.qoderHooksInstalled && model.qwenCodeHooksInstalled && model.factoryHooksInstalled && model.codebuddyHooksInstalled
-            && model.cursorHooksInstalled && model.geminiHooksInstalled && model.kimiHooksInstalled
+            && model.cursorHooksInstalled && model.geminiHooksInstalled && model.antigravityHooksInstalled && model.kimiHooksInstalled
             && model.grokHooksInstalled && model.zcodeHooksInstalled
-            && model.grokHooksInstalled && model.hermesHooksInstalled
+            && model.hermesHooksInstalled
             && model.dshPluginInstalled && model.piExtensionInstalled && model.ohMyPiExtensionInstalled && model.claudeUsageInstalled
     }
 
@@ -1021,6 +1043,7 @@ struct SetupSettingsPane: View {
     private func hookRow(
         name: String,
         installed: Bool,
+        updateAvailable: Bool = false,
         busy: Bool,
         requiresBinary: Bool = true,
         configLocationURL: URL? = nil,
@@ -1043,16 +1066,24 @@ struct SetupSettingsPane: View {
                         .help(lang.t("setup.revealConfigLocation"))
                     }
                     HStack(spacing: 4) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                        Text(lang.t("settings.general.activated"))
+                        Image(systemName: updateAvailable ? "arrow.triangle.2.circlepath.circle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(updateAvailable ? .orange : .green)
+                        Text(updateAvailable ? lang.t("settings.general.updateAvailable") : lang.t("settings.general.activated"))
                             .foregroundStyle(.secondary)
+                    }
+                    if updateAvailable {
+                        Button(lang.t("settings.general.update")) {
+                            installAction()
+                        }
+                        .font(.caption)
+                        .disabled(busy || (requiresBinary && model.hooksBinaryURL == nil))
                     }
                     Button(lang.t("settings.general.uninstall")) {
                         uninstallAction()
                     }
                     .foregroundStyle(.red)
                     .font(.caption)
+                    .disabled(busy)
                 }
             } else if busy {
                 ProgressView().controlSize(.small)

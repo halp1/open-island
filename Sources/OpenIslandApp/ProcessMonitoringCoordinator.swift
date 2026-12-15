@@ -55,6 +55,7 @@ final class ProcessMonitoringCoordinator {
     private static let cursorStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let codexAppStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let claudeDesktopStalenessTimeout: TimeInterval = 600  // 10 minutes
+    private static let openCodeDesktopStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let conductorStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let hermesStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let piHeartbeatTimeout: TimeInterval = 45
@@ -402,10 +403,12 @@ final class ProcessMonitoringCoordinator {
     /// Codex/Claude/Gemini).
     func sessionIDsWithAliveProcesses(
         activeProcesses: [ActiveProcessSnapshot],
-        isCodexAppRunning: Bool
+        isCodexAppRunning: Bool,
+        isOpenCodeAppRunning: Bool? = nil
     ) -> Set<String> {
         var aliveIDs: Set<String> = []
         let sessions = state.sessions
+        let isOpenCodeAppRunning = isOpenCodeAppRunning ?? Self.isOpenCodeDesktopAppRunning()
 
         // Codex CLI sessions: match by session ID directly.
         let codexProcessIDs = Set(
@@ -501,6 +504,17 @@ final class ProcessMonitoringCoordinator {
             }
         }
 
+        if isOpenCodeAppRunning {
+            for session in trackedOpenCodeSessions where session.jumpTarget?.terminalApp == "OpenCode.app" {
+                if session.isSessionEnded { continue }
+                let isStale = session.phase == .completed
+                    && session.updatedAt.addingTimeInterval(Self.openCodeDesktopStalenessTimeout) < Date.now
+                if !isStale {
+                    aliveIDs.insert(session.id)
+                }
+            }
+        }
+
         // Gemini sessions are hook-managed, but Gemini does not expose a stable
         // session ID through process discovery. Match each active Gemini process
         // to at most one tracked session, preferring the freshest transcript in
@@ -530,6 +544,66 @@ final class ProcessMonitoringCoordinator {
         if hasKimiProcess {
             for session in sessions where session.tool == .kimiCLI && !session.isDemoSession {
                 aliveIDs.insert(session.id)
+            }
+        }
+
+        // Antigravity spans three surfaces (Desktop app, IDE, CLI `agy`) sharing
+        // `~/.gemini/config/hooks.json`. Keep each tracked session alive while its
+        // owning surface has a live process (or running macOS app bundle).
+        let trackedAntigravitySessions = sessions.filter {
+            $0.tool == .antigravity && !$0.isDemoSession && !$0.isSessionEnded
+        }
+        if !trackedAntigravitySessions.isEmpty {
+            let antigravityProcesses = activeProcesses.filter { $0.tool == .antigravity }
+            let runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+            let hasDesktop = runningBundleIDs.contains(AntigravityRuntime.desktopBundleIdentifier)
+                || antigravityProcesses.contains { $0.terminalApp == AntigravityRuntime.desktopAppName }
+            let hasIDE = runningBundleIDs.contains(AntigravityRuntime.ideBundleIdentifier)
+                || antigravityProcesses.contains { $0.terminalApp == AntigravityRuntime.ideAppName }
+            let cliProcesses = antigravityProcesses.filter {
+                $0.terminalApp != AntigravityRuntime.desktopAppName
+                    && $0.terminalApp != AntigravityRuntime.ideAppName
+            }
+
+            let cliSessions = trackedAntigravitySessions.filter {
+                $0.antigravityMetadata?.surface == .cli
+            }
+            var claimedCLISessionIDs: Set<String> = []
+            var hasUnmatchedCLIProcess = false
+            for process in cliProcesses {
+                switch uniqueTrackedGrokSession(
+                    for: process,
+                    sessions: cliSessions,
+                    claimedSessionIDs: claimedCLISessionIDs
+                ) {
+                case .matched(let matched):
+                    aliveIDs.insert(matched.id)
+                    claimedCLISessionIDs.insert(matched.id)
+                case .ambiguous:
+                    hasUnmatchedCLIProcess = true
+                case .rejectedConflict:
+                    break
+                }
+            }
+            if hasUnmatchedCLIProcess || (!cliProcesses.isEmpty && claimedCLISessionIDs.isEmpty) {
+                for session in cliSessions where !claimedCLISessionIDs.contains(session.id) {
+                    aliveIDs.insert(session.id)
+                }
+            }
+
+            for session in trackedAntigravitySessions {
+                switch session.antigravityMetadata?.surface ?? .desktop {
+                case .desktop:
+                    if hasDesktop {
+                        aliveIDs.insert(session.id)
+                    }
+                case .ide:
+                    if hasIDE {
+                        aliveIDs.insert(session.id)
+                    }
+                case .cli:
+                    break
+                }
             }
         }
 
@@ -1473,6 +1547,12 @@ final class ProcessMonitoringCoordinator {
         }
     }
 
+    static func isOpenCodeDesktopAppRunning() -> Bool {
+        NSWorkspace.shared.runningApplications.contains { app in
+            app.bundleIdentifier == "ai.opencode.desktop"
+        }
+    }
+
     /// Check whether the Conductor app is currently running.  Uses
     /// `NSWorkspace.shared.runningApplications` for the same reason as
     /// ``isClaudeDesktopAppRunning()``.
@@ -1550,6 +1630,8 @@ final class ProcessMonitoringCoordinator {
             return "iTerm"
         case "cmux":
             return "cmux"
+        case "rex":
+            return "Rex"
         case "warp", "warpterminal":
             return "Warp"
         case "kaku":
@@ -1638,6 +1720,8 @@ final class ProcessMonitoringCoordinator {
             return "Pi \(session.id.prefix(8))"
         case .ohMyPi:
             return "Oh My Pi \(session.id.prefix(8))"
+        case .antigravity:
+            return "Antigravity \(session.id.prefix(8))"
         case .zcode:
             return "ZCode \(session.id.prefix(8))"
         case .dsh:

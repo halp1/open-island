@@ -4,6 +4,7 @@ public enum AgentTool: String, CaseIterable, Codable, Sendable {
     case claudeCode
     case codex
     case geminiCLI
+    case antigravity
     case openCode
     case qoder
     case qwenCode
@@ -30,6 +31,8 @@ public enum AgentTool: String, CaseIterable, Codable, Sendable {
             "Codex"
         case .geminiCLI:
             "Gemini CLI"
+        case .antigravity:
+            "Antigravity"
         case .openCode:
             "OpenCode"
         case .qoder:
@@ -67,6 +70,8 @@ public enum AgentTool: String, CaseIterable, Codable, Sendable {
             "CODEX"
         case .geminiCLI:
             "GEMINI"
+        case .antigravity:
+            "AGY"
         case .openCode:
             "OPENCODE"
         case .qoder:
@@ -115,6 +120,7 @@ public enum AgentTool: String, CaseIterable, Codable, Sendable {
         case .codex:      "#4aa3df"
         case .cursor:     "#7a5cff"
         case .geminiCLI:  "#42e86b"
+        case .antigravity: "#e879f9"
         case .openCode:   "#ffb547"
         case .qoder:      "#ff6b9f"
         case .qwenCode:   "#c084fc"
@@ -445,6 +451,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
     public var cursorMetadata: CursorSessionMetadata?
     public var piMetadata: PiSessionMetadata?
     public var hermesMetadata: HermesSessionMetadata?
+    public var antigravityMetadata: AntigravitySessionMetadata?
 
     /// Whether this session originates from a remote (SSH) connection.
     public var isRemote: Bool = false
@@ -501,7 +508,8 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         openCodeMetadata: OpenCodeSessionMetadata? = nil,
         cursorMetadata: CursorSessionMetadata? = nil,
         piMetadata: PiSessionMetadata? = nil,
-        hermesMetadata: HermesSessionMetadata? = nil
+        hermesMetadata: HermesSessionMetadata? = nil,
+        antigravityMetadata: AntigravitySessionMetadata? = nil
     ) {
         self.id = id
         self.title = title
@@ -522,6 +530,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         self.cursorMetadata = cursorMetadata
         self.piMetadata = piMetadata
         self.hermesMetadata = hermesMetadata
+        self.antigravityMetadata = antigravityMetadata
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -544,6 +553,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         case cursorMetadata
         case piMetadata
         case hermesMetadata
+        case antigravityMetadata
     }
 
     public init(from decoder: any Decoder) throws {
@@ -567,6 +577,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         cursorMetadata = try container.decodeIfPresent(CursorSessionMetadata.self, forKey: .cursorMetadata)
         piMetadata = try container.decodeIfPresent(PiSessionMetadata.self, forKey: .piMetadata)
         hermesMetadata = try container.decodeIfPresent(HermesSessionMetadata.self, forKey: .hermesMetadata)
+        antigravityMetadata = try container.decodeIfPresent(AntigravitySessionMetadata.self, forKey: .antigravityMetadata)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -590,6 +601,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         try container.encodeIfPresent(cursorMetadata, forKey: .cursorMetadata)
         try container.encodeIfPresent(piMetadata, forKey: .piMetadata)
         try container.encodeIfPresent(hermesMetadata, forKey: .hermesMetadata)
+        try container.encodeIfPresent(antigravityMetadata, forKey: .antigravityMetadata)
     }
 }
 
@@ -604,6 +616,19 @@ public extension AgentSession {
 
     var isTrackedLiveCodexSession: Bool {
         tool == .codex && !isDemoSession
+    }
+
+    mutating func markAntigravityDisconnected() {
+        isProcessAlive = false
+        attachmentState = .detached
+        if phase != .completed {
+            phase = .completed
+            summary = AntigravityRuntime.disconnectedSummary
+            permissionRequest = nil
+            questionPrompt = nil
+            antigravityMetadata?.currentTool = nil
+            antigravityMetadata?.currentToolInputPreview = nil
+        }
     }
 
     var isAttachedToTerminal: Bool {
@@ -627,20 +652,24 @@ public extension AgentSession {
             }
             return isProcessAlive
         }
+        if tool == .antigravity && isHookManaged {
+            return !isSessionEnded
+                && (phase != .completed || updatedAt >= Date.now.addingTimeInterval(-AntigravityRuntime.sessionRetention))
+        }
         if isHookManaged { return !isSessionEnded }
         if isProcessAlive { return true }
         return false
     }
 
     var currentToolName: String? {
-        codexMetadata?.currentTool ?? claudeMetadata?.currentTool ?? openCodeMetadata?.currentTool ?? cursorMetadata?.currentTool ?? piMetadata?.currentTool
+        codexMetadata?.currentTool ?? claudeMetadata?.currentTool ?? openCodeMetadata?.currentTool ?? cursorMetadata?.currentTool ?? piMetadata?.currentTool ?? antigravityMetadata?.currentTool
     }
 
     var lastAssistantMessageText: String? {
         if let message = codexMetadata?.lastAssistantMessage ?? claudeMetadata?.lastAssistantMessage ?? geminiMetadata?.lastAssistantMessage {
             return message
         }
-        return openCodeMetadata?.lastAssistantMessage ?? cursorMetadata?.lastAssistantMessage ?? piMetadata?.lastAssistantMessage ?? hermesMetadata?.lastAssistantMessage
+        return openCodeMetadata?.lastAssistantMessage ?? cursorMetadata?.lastAssistantMessage ?? piMetadata?.lastAssistantMessage ?? hermesMetadata?.lastAssistantMessage ?? antigravityMetadata?.lastAssistantMessage
     }
 
     var completionAssistantMessageText: String? {
@@ -654,29 +683,34 @@ public extension AgentSession {
             }
             return gemini.lastAssistantMessage
         }
+        if let body = antigravityMetadata?.lastAssistantMessageBody?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !body.isEmpty {
+            return body
+        }
         return lastAssistantMessageText
     }
 
     var trackingTranscriptPath: String? {
-        codexMetadata?.transcriptPath ?? claudeMetadata?.transcriptPath ?? geminiMetadata?.transcriptPath ?? piMetadata?.transcriptPath
+        codexMetadata?.transcriptPath ?? claudeMetadata?.transcriptPath ?? geminiMetadata?.transcriptPath ?? piMetadata?.transcriptPath ?? antigravityMetadata?.transcriptPath
     }
 
     var latestUserPromptText: String? {
         if let prompt = codexMetadata?.lastUserPrompt ?? claudeMetadata?.lastUserPrompt ?? geminiMetadata?.lastUserPrompt {
             return prompt
         }
-        return openCodeMetadata?.lastUserPrompt ?? cursorMetadata?.lastUserPrompt ?? piMetadata?.lastUserPrompt ?? hermesMetadata?.lastUserPrompt
+        return openCodeMetadata?.lastUserPrompt ?? cursorMetadata?.lastUserPrompt ?? piMetadata?.lastUserPrompt ?? hermesMetadata?.lastUserPrompt ?? antigravityMetadata?.lastUserPrompt
     }
 
     var initialUserPromptText: String? {
         if let prompt = codexMetadata?.initialUserPrompt ?? claudeMetadata?.initialUserPrompt ?? geminiMetadata?.initialUserPrompt {
             return prompt
         }
-        return openCodeMetadata?.initialUserPrompt ?? cursorMetadata?.initialUserPrompt ?? piMetadata?.initialUserPrompt ?? hermesMetadata?.initialUserPrompt
+        return openCodeMetadata?.initialUserPrompt ?? cursorMetadata?.initialUserPrompt ?? piMetadata?.initialUserPrompt ?? hermesMetadata?.initialUserPrompt ?? antigravityMetadata?.initialUserPrompt
     }
 
     var currentCommandPreviewText: String? {
-        codexMetadata?.currentCommandPreview ?? claudeMetadata?.currentToolInputPreview ?? openCodeMetadata?.currentToolInputPreview ?? cursorMetadata?.currentToolInputPreview ?? piMetadata?.currentToolInputPreview
+        codexMetadata?.currentCommandPreview ?? claudeMetadata?.currentToolInputPreview ?? openCodeMetadata?.currentToolInputPreview ?? cursorMetadata?.currentToolInputPreview ?? piMetadata?.currentToolInputPreview ?? antigravityMetadata?.currentToolInputPreview
     }
 }
 
