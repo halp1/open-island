@@ -255,13 +255,8 @@ struct V6ClosedPill: View {
         }
     }
 
-    @ViewBuilder
     private var statusGlyph: some View {
-        if mode == .idle {
-            IslandCompanion(gripping: false)
-        } else {
-            UnifiedBars(mode: mode, size: 24)
-        }
+        CompanionStatus(mode: mode)
     }
 
     // MARK: External (fluid)

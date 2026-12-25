@@ -216,6 +216,15 @@ struct IslandPanelView: View {
                     openedHeight: openedHeight,
                     closedPill: resolvedClosedPill
                 )
+                .overlay(alignment: .bottomLeading) {
+                    if isOpened, isNotificationMode, let session = model.activeIslandCardSession,
+                       session.phase.requiresAttention || session.phase == .completed {
+                        IslandNotificationAccent(completed: session.phase == .completed)
+                            .id(notificationCardIdentity(for: session))
+                            .offset(x: 44, y: 37)
+                            .transition(.identity)
+                    }
+                }
 
                 if shouldRenderOpenedSurface {
                     openedSurfaceContent(width: openedWidth, height: openedHeight)
@@ -230,9 +239,10 @@ struct IslandPanelView: View {
                         .allowsHitTesting(usesOpenedVisualState)
                 }
 
-                v6ClosedSurface(resolvedClosedPill)
-                    .opacity(usesOpenedVisualState ? 0 : 1)
-                    .allowsHitTesting(!usesOpenedVisualState)
+                if !usesOpenedVisualState {
+                    v6ClosedSurface(resolvedClosedPill)
+                        .transition(.opacity)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .top)
         }
@@ -240,16 +250,6 @@ struct IslandPanelView: View {
         .padding(.horizontal, panelShadowHorizontalInset)
         .padding(.bottom, panelShadowBottomInset)
         .animation(notchTransitionAnimation, value: model.notchStatus)
-        .overlay(alignment: .bottomLeading) {
-            if isOpened, isNotificationMode, let session = model.activeIslandCardSession,
-               session.phase.requiresAttention || session.phase == .completed {
-                IslandNotificationAccent(completed: session.phase == .completed)
-                    .id(notificationCardIdentity(for: session))
-                    .padding(.leading, panelShadowHorizontalInset + 44)
-                    .padding(.bottom, panelShadowBottomInset - 37)
-                    .transition(.identity)
-            }
-        }
         .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
