@@ -240,6 +240,16 @@ struct IslandPanelView: View {
         .padding(.horizontal, panelShadowHorizontalInset)
         .padding(.bottom, panelShadowBottomInset)
         .animation(notchTransitionAnimation, value: model.notchStatus)
+        .overlay(alignment: .bottomLeading) {
+            if isOpened, isNotificationMode, let session = model.activeIslandCardSession,
+               session.phase.requiresAttention || session.phase == .completed {
+                IslandNotificationAccent(completed: session.phase == .completed)
+                    .id(notificationCardIdentity(for: session))
+                    .padding(.leading, panelShadowHorizontalInset + 44)
+                    .padding(.bottom, panelShadowBottomInset - 37)
+                    .transition(.identity)
+            }
+        }
         .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {

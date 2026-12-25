@@ -255,6 +255,15 @@ struct V6ClosedPill: View {
         }
     }
 
+    @ViewBuilder
+    private var statusGlyph: some View {
+        if mode == .idle {
+            IslandCompanion(gripping: false)
+        } else {
+            UnifiedBars(mode: mode, size: 24)
+        }
+    }
+
     // MARK: External (fluid)
 
     private var externalBody: some View {
@@ -265,7 +274,7 @@ struct V6ClosedPill: View {
                 .fill(background)
 
             HStack(spacing: 0) {
-                UnifiedBars(mode: mode, size: 24)
+                statusGlyph
                     .frame(width: glyphW, height: 24)
 
                 if let label {
@@ -302,7 +311,7 @@ struct V6ClosedPill: View {
                 .fill(background)
 
             HStack(spacing: 0) {
-                UnifiedBars(mode: mode, size: 24)
+                statusGlyph
                     .frame(width: 24, height: 24)
 
                 Spacer(minLength: 0)
