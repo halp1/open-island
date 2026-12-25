@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Optional local artwork stays outside the redistributable app bundle.
+/// Bundled Clawd GIFs. SPM may keep the Clawd subdirectory or flatten it.
 @MainActor
 private enum CompanionArt {
     static let idle = load("idle")
@@ -8,8 +8,12 @@ private enum CompanionArt {
     static let sleeping = load("sleeping")
 
     private static func load(_ name: String) -> NSImage? {
-        let url = URL.applicationSupportDirectory
-            .appending(path: "OpenIsland/Clawd/\(name).gif")
+        let url = Bundle.appResources.url(
+            forResource: name,
+            withExtension: "gif",
+            subdirectory: "Clawd"
+        ) ?? Bundle.appResources.url(forResource: name, withExtension: "gif")
+        guard let url else { return nil }
         return NSImage(contentsOf: url)
     }
 }
