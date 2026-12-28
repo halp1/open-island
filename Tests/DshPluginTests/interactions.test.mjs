@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { createRequire } from 'node:module'
 import { connect, createServer } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import * as plugin from '../../Sources/OpenIslandApp/Resources/open-island-dsh/open-island-dsh.js'
+import { createSession, load, mountSessions, registerAgent, sessionHost } from './dsh-host.mjs'
 const { createFocusRelay, createInteractionController } = plugin
 
 async function until(check) {
@@ -224,12 +223,10 @@ test('an unavailable native answerer does not preempt the companion', async t =>
 
 async function installedRuntime() {
   try {
-    const require = process.env.DSH_PACKAGE_ROOT ? createRequire(join(process.env.DSH_PACKAGE_ROOT, 'package.json')) : createRequire(import.meta.url)
-    const load = async name => import(pathToFileURL(require.resolve(`@deepseek-ai/${name}`)).href)
-    const [{ Context }, { default: SessionStore }, { UserQuestionService }, { ApprovalService }, { PlanModeController }, { AgentRegistry }, { SessionProjectionRegistry }] = await Promise.all([
-      load('cordis'), load('dsh-session'), load('dsh-user-questions'), load('dsh-user-approval'), load('dsh-plan-mode'), load('dsh-agent'), load('dsh-session-projection'),
+    const [{ Context }, { UserQuestionService }, { ApprovalService }, { PlanModeController }, { AgentRegistry }] = await Promise.all([
+      load('cordis'), load('dsh-user-questions'), load('dsh-user-approval'), load('dsh-plan-mode'), load('dsh-agent'),
     ])
-    return { Context, SessionStore, UserQuestionService, ApprovalService, PlanModeController, AgentRegistry, SessionProjectionRegistry }
+    return { Context, UserQuestionService, ApprovalService, PlanModeController, AgentRegistry, sessions: await sessionHost() }
   } catch (error) {
     if (process.env.DSH_PACKAGE_ROOT) throw error
   }
@@ -239,7 +236,7 @@ const runtime = await installedRuntime()
 test('current host without legacy connection publishes approvals and cancels cards on results and unload', {
   skip: !runtime && 'Set DSH_PACKAGE_ROOT for published host integration',
 }, async t => {
-  const { Context, SessionStore, UserQuestionService } = runtime
+  const { Context, UserQuestionService } = runtime
   const directory = await mkdtemp('/tmp/oi-dsh-interaction-test-')
   const path = join(directory, 'bridge.sock')
   const hooks = []
@@ -258,12 +255,11 @@ test('current host without legacy connection publishes approvals and cancels car
   })
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  await ctx.plugin(SessionStore).inertia
-  await ctx.plugin(runtime.SessionProjectionRegistry).inertia
-  const session = ctx.sessions.create('actual-host-session')
+  await mountSessions(ctx, runtime.sessions)
+  const session = await createSession(ctx, 'actual-host-session')
   const agent = { id: session.id, ctx, session }
   await ctx.plugin(runtime.AgentRegistry).inertia
-  await ctx.agents.register(agent)
+  await registerAgent(ctx, agent)
   // Current DSH exposes WebApp on the host, but connection is client-only.
   ctx.provide('webApp', { getAdvertisedUrl: () => 'http://127.0.0.1:3080/' })
   await ctx.plugin(runtime.ApprovalService, { policy: 'ask' }).inertia
@@ -363,14 +359,13 @@ test('current host without legacy connection publishes approvals and cancels car
 test('published DSH services preserve native waterfall fallback, approval audit ordering and never policy', {
   skip: !runtime && 'Set DSH_PACKAGE_ROOT for published service integration',
 }, async t => {
-  const { Context, SessionStore, UserQuestionService, ApprovalService, PlanModeController } = runtime
+  const { Context, UserQuestionService, ApprovalService, PlanModeController } = runtime
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  await ctx.plugin(SessionStore).inertia
-  await ctx.plugin(runtime.SessionProjectionRegistry).inertia
-  const session = ctx.sessions.create('synthetic-approval-session')
+  await mountSessions(ctx, runtime.sessions)
+  const session = await createSession(ctx, 'synthetic-approval-session')
   const agent = { id: 'synthetic-root', session, ctx }
-  ctx.provide('agents', { get: id => id === agent.id ? agent : undefined, roots: () => [agent] })
+  ctx.provide('agents', { get: id => id === agent.id ? agent : undefined, roots: () => [agent], list: () => [agent] })
   await ctx.plugin(UserQuestionService).inertia
   await ctx.plugin(ApprovalService, { policy: 'ask' }).inertia
   let nativeQuestions = 0
@@ -424,8 +419,9 @@ test('published DSH services preserve native waterfall fallback, approval audit 
   assert.equal(nativeApprovals, 0)
 
   // Execute the actual published plan tool, not a local imitation of its review.
+  // DSH 0.4 offers the exit tool per Agent through an included registry.
   let planTool
-  ctx.provide('tools', { register: tool => { planTool = tool } })
+  ctx.provide('tools', { register: tool => { planTool = tool }, include: registry => { planTool = registry.get('exit_plan_mode') } })
   ctx.provide('systemPrompt', { section() {}, context() {}, getSectionOrder: () => 0, getContextOrder: () => 0 })
   session.append('plan/mode', { active: true })
   await ctx.plugin(PlanModeController, { section: 'Synthetic plan test guidance' }).inertia

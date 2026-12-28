@@ -482,7 +482,7 @@ Observed question decisions are correlated with the terminal result of `ask_user
 
 ### Limitations
 
-- Tested against DSH 0.2.1-rc.3 public host APIs. Older versions without the required services are not supported.
+- Supports DSH 0.2.1-rc.3 through 0.4, tested against 0.2.2-rc.5 and 0.4.0-rc.1. Older versions without the required services are not supported.
 - Timed questions retain DSH's native countdown and ownership. They are not claimed by Open Island.
 - Already pending native-owned requests are not stolen or replayed when the app connects. Trigger a new request after upgrading and restarting.
 - Legacy overlapping asks without a public call ID, late steered replies, and results from before plugin attachment cannot always be correlated safely. Unknown results are not guessed from rendered prose.

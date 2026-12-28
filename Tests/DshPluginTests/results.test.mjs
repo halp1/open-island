@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import * as plugin from '../../Sources/OpenIslandApp/Resources/open-island-dsh/open-island-dsh.js'
+import { createSession, load, mountSessions, registerAgent, sessionHost } from './dsh-host.mjs'
 
 async function until(check) {
   const deadline = Date.now() + 2000
@@ -18,12 +17,10 @@ async function until(check) {
 
 async function installedRuntime() {
   try {
-    const require = process.env.DSH_PACKAGE_ROOT ? createRequire(join(process.env.DSH_PACKAGE_ROOT, 'package.json')) : createRequire(import.meta.url)
-    const load = async name => import(pathToFileURL(require.resolve(`@deepseek-ai/${name}`)).href)
-    const [{ Context }, { default: SessionStore }, { UserQuestionService, UserQuestionError }, { PlanModeController }, askTool, { AgentRegistry }, { SessionProjectionRegistry }] = await Promise.all([
-      load('cordis'), load('dsh-session'), load('dsh-user-questions'), load('dsh-plan-mode'), load('dsh-tool-ask-user'), load('dsh-agent'), load('dsh-session-projection'),
+    const [{ Context }, { UserQuestionService, UserQuestionError }, { PlanModeController }, askTool, { AgentRegistry }] = await Promise.all([
+      load('cordis'), load('dsh-user-questions'), load('dsh-plan-mode'), load('dsh-tool-ask-user'), load('dsh-agent'),
     ])
-    return { Context, SessionStore, UserQuestionService, UserQuestionError, PlanModeController, askTool, AgentRegistry, SessionProjectionRegistry }
+    return { Context, UserQuestionService, UserQuestionError, PlanModeController, askTool, AgentRegistry, sessions: await sessionHost() }
   } catch (error) {
     if (process.env.DSH_PACKAGE_ROOT) throw error
   }
@@ -33,7 +30,7 @@ const runtime = await installedRuntime()
 test('published question and plan executions expose terminal outcomes after native fallback without leaking tool content', {
   skip: !runtime && 'Set DSH_PACKAGE_ROOT for published result integration',
 }, async t => {
-  const { Context, SessionStore, UserQuestionService, UserQuestionError, PlanModeController, askTool } = runtime
+  const { Context, UserQuestionService, UserQuestionError, PlanModeController, askTool } = runtime
   const directory = await mkdtemp('/tmp/oi-dsh-results-')
   const path = join(directory, 'bridge.sock')
   const hooks = []
@@ -53,14 +50,15 @@ test('published question and plan executions expose terminal outcomes after nati
   })
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  await ctx.plugin(SessionStore).inertia
-  await ctx.plugin(runtime.SessionProjectionRegistry).inertia
-  const session = ctx.sessions.create('published-results-session')
+  await mountSessions(ctx, runtime.sessions)
+  const session = await createSession(ctx, 'published-results-session')
   const agent = { id: session.id, session, ctx }
   await ctx.plugin(runtime.AgentRegistry).inertia
-  await ctx.agents.register(agent)
+  await registerAgent(ctx, agent)
   const definitions = new Map()
-  ctx.provide('tools', { register: tool => definitions.set(tool.name, tool) })
+  // DSH 0.4 offers the exit tool per Agent through an included registry.
+  let included
+  ctx.provide('tools', { register: tool => definitions.set(tool.name, tool), include: registry => { included = registry } })
   ctx.provide('systemPrompt', { section() {}, getSectionOrder: () => 0 })
   await ctx.plugin(UserQuestionService).inertia
   await ctx.plugin(PlanModeController, { section: 'Synthetic test guidance' }).inertia
@@ -84,10 +82,10 @@ test('published question and plan executions expose terminal outcomes after nati
     turn += 1
     const callId = `public-${item.name}`
     const name = item.plan ? 'exit_plan_mode' : 'ask_user_question'
-    const definition = definitions.get(name)
     const args = item.plan ? { plan: '# Synthetic plan\nDo synthetic work.' } : { questions: [question] }
     session.append('turn/start', { turn })
     if (item.plan) session.append('plan/mode', { active: true })
+    const definition = definitions.get(name) ?? included.get(name)
     session.append('assistant/message', { turn, step: 1, message: { id: `preamble-${turn}`, role: 'assistant',
       source: { kind: 'model', provider: 'synthetic', model: 'test' },
       content: [{ type: 'text', text: 'private-preamble' }, { type: 'reasoning', text: 'private-reasoning' }],

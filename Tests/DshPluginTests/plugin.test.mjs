@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { createServer, connect } from 'node:net'
 import { mkdtemp, rm, lstat, access } from 'node:fs/promises'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
+import { createSession, load, mountSessions, sessionHost } from './dsh-host.mjs'
 import * as plugin from '../../Sources/OpenIslandApp/Resources/open-island-dsh/open-island-dsh.js'
 
 async function bridge(t, { pause = false } = {}) {
@@ -149,16 +148,12 @@ test('bounds transport backlog and closes pending work without surfacing failure
 
 async function installedRuntime() {
   try {
-    const require = process.env.DSH_PACKAGE_ROOT
-      ? createRequire(join(process.env.DSH_PACKAGE_ROOT, 'package.json')) : createRequire(import.meta.url)
-    const { Context } = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis')).href)
-    const { default: SessionStore, Session } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session')).href)
-    const { AgentRegistry } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-agent')).href)
-    const { SessionProjectionRegistry } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session-projection')).href)
-    const ConnectionPlugin = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection')).href)
-        const { installConnection } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection/client')).href)
-    const { WebServer } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-host-webserver')).href)
-    return { Context, SessionStore, Session, AgentRegistry, SessionProjectionRegistry, installConnection, WebServer, ConnectionPlugin }
+    const [{ Context }, { AgentRegistry }, ConnectionPlugin, { installConnection }, { WebServer }] = await Promise.all([
+      load('cordis'), load('dsh-agent'), load('dsh-client-connection'), load('dsh-client-connection/client'), load('dsh-host-webserver'),
+    ])
+    // DSH 0.3 moved browser login out of Connection.
+    const TokenPlugin = await load('dsh-host-authentication-token').catch(() => undefined)
+    return { Context, AgentRegistry, installConnection, WebServer, ConnectionPlugin, TokenPlugin, sessions: await sessionHost() }
   } catch (error) {
     if (process.env.DSH_PACKAGE_ROOT) throw error
     return undefined
@@ -168,7 +163,6 @@ async function installedRuntime() {
 const runtime = await installedRuntime()
 
 async function registerFixtureRoots(ctx) {
-  await ctx.plugin(runtime.SessionProjectionRegistry).inertia
   await ctx.plugin(runtime.AgentRegistry).inertia
   const owners = new Map()
   ctx.on('session/created', session => {
@@ -186,7 +180,7 @@ async function registerFixtureRoots(ctx) {
 test('exact API push routes coexist with the occupied gateway and root-path 405 handler', {
   skip: !runtime && 'Set DSH_PACKAGE_ROOT for real Cordis coverage',
 }, async t => {
-  const { Context, SessionStore, installConnection, WebServer, ConnectionPlugin } = runtime
+  const { Context, installConnection, WebServer, ConnectionPlugin, TokenPlugin } = runtime
   const receiver = await bridge(t)
   const ctx = new Context()
   const client = new Context()
@@ -194,9 +188,9 @@ test('exact API push routes coexist with the occupied gateway and root-path 405 
     await client.fiber.dispose()
     await ctx.fiber.dispose()
   })
-  await ctx.plugin(SessionStore).inertia
+  await mountSessions(ctx, runtime.sessions)
   await registerFixtureRoots(ctx)
-  ctx.sessions.create('web-session', { meta: { cwd: '/workspace' } })
+  await createSession(ctx, 'web-session', { cwd: '/workspace' })
   ctx.provide('webApp', { getAdvertisedUrl: () => 'http://127.0.0.1:3080/' })
   const observer = ctx.plugin(plugin, { socketPath: receiver.path })
   await observer.inertia
@@ -206,23 +200,29 @@ test('exact API push routes coexist with the occupied gateway and root-path 405 
   await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 }).inertia
   const origin = ctx.webServer.getOrigin()
   const records = new Map()
-  ctx.provide('credentials', { modifyRecord: async (key, update) => {
+  ctx.provide('credentials', { readRecord: async key => records.get(key), modifyRecord: async (key, update) => {
     const next = await update(records.get(key))
     if (next !== undefined) records.set(key, next)
     return records.get(key)
   } })
   await ctx.plugin(ConnectionPlugin).inertia
+  if (TokenPlugin) await ctx.plugin(TokenPlugin).inertia
   const host = ctx.connection
   host.rpc.intercept('/api', () => true, async () => ({ ok: true, value: 'gateway' }))
   ctx.webServer.register({ kind: 'exact', path: '/', handler: (req, res) => {
-    if (host.authorizeIndex(req, res)) res.end('owner')
+    if (!host.authorizeIndex || host.authorizeIndex(req, res)) res.end('owner')
   } })
   // Reproduce the deployed app's 405 outside its API transport.
   ctx.webServer.register({ kind: 'prefix', path: '/open-island-dsh', handler: (_req, res) => {
     res.writeHead(405)
     res.end()
   } })
-  const login = await fetch(host.authenticatedUrl(origin + '/'), { redirect: 'manual' })
+  const entries = []
+  if (TokenPlugin) await eventually(() => {
+    ctx.emit(ctx.webServer, 'webserver/entry-url', origin + '/', entries)
+    return entries.length > 0
+  })
+  const login = await fetch(TokenPlugin ? entries[0].url : host.authenticatedUrl(origin + '/'), { redirect: 'manual' })
   assert.equal(login.status, 303)
   const cookie = login.headers.get('set-cookie').split(';')[0]
   installConnection(client, { transport: { fetch: (url, init) => {
@@ -296,24 +296,24 @@ test('exact API push routes coexist with the occupied gateway and root-path 405 
 test('observes real Cordis sessions independently and stops heartbeats at session and plugin disposal', {
   skip: !runtime && 'Set DSH_PACKAGE_ROOT to an installed DSH package directory for real API coverage',
 }, async t => {
-  const { Context, SessionStore, Session } = runtime
+  const { Context } = runtime
   const receiver = await bridge(t)
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  const storeFiber = ctx.plugin(SessionStore)
-  await storeFiber.inertia
+  await mountSessions(ctx, runtime.sessions)
   await registerFixtureRoots(ctx)
   const ownerA = ctx.plugin({ name: 'owner-a', inject: ['sessions'], apply() {} })
   await ownerA.inertia
-  const a = ownerA.ctx.sessions.create('session-a', { meta: { cwd: '/workspace/a' } })
+  const a = await createSession(ownerA.ctx, 'session-a', { cwd: '/workspace/a' })
   // A detached stored or prepared session is never a liveness signal.
-  Session.create('stored-not-loaded')
+  if (ctx.get('sessionData')) await ctx.sessionData.create('stored-not-loaded')
+  else (await load('dsh-session')).Session.create('stored-not-loaded')
   const observer = ctx.plugin(plugin, { socketPath: receiver.path, heartbeatIntervalMs: 20 })
   await observer.inertia
   assert.equal(observer.state, 2)
   const ownerB = ctx.plugin({ name: 'owner-b', inject: ['sessions'], apply() {} })
   await ownerB.inertia
-  const b = ownerB.ctx.sessions.create('session-b', { meta: { cwd: '/workspace/b' } })
+  const b = await createSession(ownerB.ctx, 'session-b', { cwd: '/workspace/b' })
   const append = (type, data, options) => a.append(type, data, ...(options ? [options] : []))
   append('turn/start', { turn: 1 })
   append('user/message', { id: 'user-1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Please fix' }] }, { surfaceOp: 'append' })
@@ -342,7 +342,7 @@ test('observes real Cordis sessions independently and stops heartbeats at sessio
   assert.equal(hooks().filter(value => value.session_id === a.id).length, countA)
   assert.ok(hooks().filter(value => value.session_id === b.id && value.hook_event_name === 'Heartbeat').length > 1)
   // Reusing an id must not revive the disposed Session object or duplicate starts.
-  const replacement = ownerB.ctx.sessions.create(a.id, { meta: { cwd: '/workspace/replacement' } })
+  const replacement = await createSession(ownerB.ctx, a.id, { cwd: '/workspace/replacement' })
   await eventually(() => hooks().some(value => value.cwd === '/workspace/replacement'))
   await observer.dispose()
   await eventually(() => hooks().filter(value => value.hook_event_name === 'SessionEnd').length === 3)

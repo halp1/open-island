@@ -746,6 +746,9 @@ export function apply(ctx, config = {}) {
           // Exact Fetch routes are composed before the Gateway interceptor and
           // share its authenticated /api physical transport.
           const admitBrowser = request => {
+            // DSH 0.3 gives each browser login its own Peer and admits the
+            // request before an exact route runs, so only the owner gets here.
+            if (typeof connection.authenticatedUrl !== 'function') return true
             const admission = connection.admit(request)
             return !('rejection' in admission) && admission.peer === connection.browserPeer
           }

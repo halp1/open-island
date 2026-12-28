@@ -423,7 +423,7 @@ public final class DSHPluginInstallationManager: @unchecked Sendable {
                     ],
                 ],
             ],
-            "engines": ["dsh": ">=0.2.1-rc.3 <0.3.0", "node": ">=22.19"],
+            "engines": ["dsh": ">=0.2.1-rc.3 <0.5.0-0", "node": ">=22.19"],
         ]
         // JSON is a supported YAML subset and avoids quoting filesystem paths by hand.
         let patch: [[String: Any]] = [["insert": [[

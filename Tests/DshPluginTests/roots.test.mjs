@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { createRequire } from 'node:module'
 import { connect, createServer } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import * as plugin from '../../Sources/OpenIslandApp/Resources/open-island-dsh/open-island-dsh.js'
+import { createSession, load, mountSessions, registerAgent, sessionHost } from './dsh-host.mjs'
 
 async function until(check) {
   const deadline = Date.now() + 2500
@@ -18,12 +17,10 @@ async function until(check) {
 }
 async function runtime() {
   try {
-    const require = process.env.DSH_PACKAGE_ROOT ? createRequire(join(process.env.DSH_PACKAGE_ROOT, 'package.json')) : createRequire(import.meta.url)
-    const load = async name => import(pathToFileURL(require.resolve(`@deepseek-ai/${name}`)).href)
-    const [{ Context }, { default: SessionStore }, { AgentRegistry }, { UserQuestionService }, { ApprovalService }, { scopeTarget }, { SessionProjectionRegistry }] = await Promise.all([
-      load('cordis'), load('dsh-session'), load('dsh-agent'), load('dsh-user-questions'), load('dsh-user-approval'), load('dsh-scope'), load('dsh-session-projection'),
+    const [{ Context }, { AgentRegistry }, { UserQuestionService }, { ApprovalService }, { scopeTarget }] = await Promise.all([
+      load('cordis'), load('dsh-agent'), load('dsh-user-questions'), load('dsh-user-approval'), load('dsh-scope'),
     ])
-    return { Context, SessionStore, AgentRegistry, UserQuestionService, ApprovalService, scopeTarget, SessionProjectionRegistry }
+    return { Context, AgentRegistry, UserQuestionService, ApprovalService, scopeTarget, sessions: await sessionHost() }
   } catch (error) {
     if (process.env.DSH_PACKAGE_ROOT) throw error
   }
@@ -48,7 +45,7 @@ function command(path, body) {
 test('published registry excludes children before and after registration, suppresses all child traffic and preserves proven roots', {
   skip: !api && 'Set DSH_PACKAGE_ROOT for published root and child integration',
 }, async t => {
-  const { Context, SessionStore, AgentRegistry, UserQuestionService, ApprovalService, scopeTarget } = api
+  const { Context, AgentRegistry, UserQuestionService, ApprovalService, scopeTarget } = api
   const directory = await mkdtemp('/tmp/oi-dsh-roots-')
   const path = join(directory, 'bridge.sock')
   const hooks = []
@@ -68,11 +65,10 @@ test('published registry excludes children before and after registration, suppre
   })
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  await ctx.plugin(SessionStore).inertia
-  await ctx.plugin(api.SessionProjectionRegistry).inertia
+  await mountSessions(ctx, api.sessions)
   ctx.provide('connection', { browserPeer: {}, rpc: { handle: () => () => {} } })
   ctx.provide('webApp', { getAdvertisedUrl: () => 'http://127.0.0.1:3080/' })
-  const rootSession = ctx.sessions.create('root-late-registration', { meta: { parentSession: 'fork-ancestor' } })
+  const rootSession = await createSession(ctx, 'root-late-registration', { parentSession: 'fork-ancestor' })
   const host = ctx.plugin(plugin, { socketPath: path, heartbeatIntervalMs: 15 })
   await host.inertia
   rootSession.append('turn/start', { turn: 1 })
@@ -84,7 +80,7 @@ test('published registry excludes children before and after registration, suppre
   await delay(25)
   assert.equal(hooks.length, 0)
   const root = { id: rootSession.id, session: rootSession, ctx }
-  await ctx.agents.register(root)
+  await registerAgent(ctx, root)
   await until(() => hooks.some(hook => hook.session_id === root.id && hook.web_focus_socket))
   assert.ok(hooks.every(hook => hook.is_subagent === false && hook.session_id === root.id))
   assert.ok(hooks.every(hook => hook.parent_session_id === 'fork-ancestor'))
@@ -132,8 +128,8 @@ test('published registry excludes children before and after registration, suppre
   const lineage = typeof ctx.agents.roots === 'function'
   const children = []
   for (let index = 0; index < 4; index += 1) {
-    const session = ctx.sessions.create(`child-${index}`, { meta: index % 2 === 0 || !lineage
-      ? { origin: 'subagent', delegationDepth: 1, parentSession: root.id } : {} })
+    const session = await createSession(ctx, `child-${index}`, index % 2 === 0 || !lineage
+      ? { origin: 'subagent', delegationDepth: 1, parentSession: root.id } : {})
     const child = { id: session.id, session, ctx }
     const detach = ctx.agents.enter(child, root)
     t.after(detach)
@@ -142,11 +138,10 @@ test('published registry excludes children before and after registration, suppre
     await ctx.agents.announce(child, 'create')
     children.push(child)
   }
-  const resumedSession = ctx.sessions.create('durable-child-resumed-root', {
-    meta: { origin: 'subagent', delegationDepth: 1, parentSession: root.id },
-  })
+  const resumedSession = await createSession(ctx, 'durable-child-resumed-root',
+    { origin: 'subagent', delegationDepth: 1, parentSession: root.id })
   const resumed = { id: resumedSession.id, session: resumedSession, ctx }
-  await ctx.agents.register(resumed)
+  await registerAgent(ctx, resumed)
   resumedSession.append('turn/start', { turn: 1 })
   // Lineage hosts admit this runtime root through the public service; newer
   // hosts reject the durable child there. Either way durable child
@@ -198,7 +193,7 @@ test('published registry excludes children before and after registration, suppre
   // Reclassify a previously tracked session with public ownership primitives.
   // Only registries with runtime lineage can move a live session under a parent.
   if (!lineage) return await host.dispose()
-  const changingSession = ctx.sessions.create('late-child-classification')
+  const changingSession = await createSession(ctx, 'late-child-classification')
   const changing = { id: changingSession.id, session: changingSession, ctx }
   const detachRoot = ctx.agents.enter(changing, undefined)
   await ctx.agents.announce(changing, 'create')
