@@ -216,15 +216,6 @@ struct IslandPanelView: View {
                     openedHeight: openedHeight,
                     closedPill: resolvedClosedPill
                 )
-                .overlay(alignment: .bottomLeading) {
-                    if isOpened, isNotificationMode, let session = model.activeIslandCardSession,
-                       session.phase.requiresAttention || session.phase == .completed {
-                        IslandNotificationAccent(completed: session.phase == .completed)
-                            .id(notificationCardIdentity(for: session))
-                            .offset(x: 44, y: 37)
-                            .transition(.identity)
-                    }
-                }
 
                 if shouldRenderOpenedSurface {
                     openedSurfaceContent(width: openedWidth, height: openedHeight)
@@ -239,10 +230,9 @@ struct IslandPanelView: View {
                         .allowsHitTesting(usesOpenedVisualState)
                 }
 
-                if !usesOpenedVisualState {
-                    v6ClosedSurface(resolvedClosedPill)
-                        .transition(.opacity)
-                }
+                v6ClosedSurface(resolvedClosedPill)
+                    .opacity(usesOpenedVisualState ? 0 : 1)
+                    .allowsHitTesting(!usesOpenedVisualState)
             }
             .frame(maxWidth: .infinity, alignment: .top)
         }

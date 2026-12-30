@@ -255,10 +255,6 @@ struct V6ClosedPill: View {
         }
     }
 
-    private var statusGlyph: some View {
-        CompanionStatus(mode: mode)
-    }
-
     // MARK: External (fluid)
 
     private var externalBody: some View {
@@ -269,7 +265,7 @@ struct V6ClosedPill: View {
                 .fill(background)
 
             HStack(spacing: 0) {
-                statusGlyph
+                UnifiedBars(mode: mode, size: 24)
                     .frame(width: glyphW, height: 24)
 
                 if let label {
@@ -306,7 +302,7 @@ struct V6ClosedPill: View {
                 .fill(background)
 
             HStack(spacing: 0) {
-                statusGlyph
+                UnifiedBars(mode: mode, size: 24)
                     .frame(width: 24, height: 24)
 
                 Spacer(minLength: 0)
