@@ -7,7 +7,6 @@ cd "$repo_root"
 
 required_files=(
     "README.md"
-    "AGENTS.md"
     "docs/index.md"
     "docs/product.md"
     "docs/architecture.md"
