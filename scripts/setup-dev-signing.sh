@@ -114,4 +114,4 @@ security find-identity -p codesigning -v "$KEYCHAIN" | grep "\"$IDENTITY_NAME\""
 echo
 echo "Next: run \`zsh scripts/launch-dev-app.sh\`. The bundle will now be"
 echo "signed with this identity, and any Accessibility/Automation grant"
-echo "you give Open Island Dev will persist across rebuilds."
+echo "you give Open Island will persist across rebuilds."
