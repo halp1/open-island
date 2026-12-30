@@ -70,6 +70,31 @@ struct DSHWebJumpServiceTests {
         #expect(calls.values.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func desktopHostIsRaisedInsteadOfMatchingPWABeforeSelectingChat(raiseFails: Bool) throws {
+        let calls = Calls()
+        let origin = URL(string: "http://127.0.0.1:3080/")!
+        let pwa = DSHPWAInstallation(applicationURL: URL(fileURLWithPath: "/Apps/PWA.app"), bundleIdentifier: "pwa", origin: origin)
+        let service = DSHWebJumpService(
+            installations: { [pwa] },
+            runningApps: { [pwa.applicationURL] },
+            activate: { calls.values.append("pwa:\($0.path)") },
+            focus: { calls.values.append("focus:\($0.sessionID)") },
+            desktopApp: { _ in URL(fileURLWithPath: "/Apps/Desktop.app") },
+            activateDesktop: {
+                calls.values.append("desktop:\($0.path)")
+                if raiseFails { throw DSHWebJumpError.activationFailed }
+            }
+        )
+        let target = JumpTarget(terminalApp: "DSH Web", workspaceName: "project", paneTitle: "DSH", dshWeb: DSHWebJumpTarget(sessionID: "exact-session", origin: origin.absoluteString, focusSocketPath: "/tmp/oi-dsh-focus-test.sock"))
+        if raiseFails {
+            #expect(throws: DSHWebJumpError.activationFailed) { try service.jump(to: target) }
+        } else {
+            _ = try service.jump(to: target)
+        }
+        #expect(calls.values == ["desktop:/Apps/Desktop.app", "focus:exact-session"])
+    }
+
     @Test
     func existingWebViewsDoNotRequirePwaInstallationOrSuccessfulActivation() throws {
         let origin = URL(string: "http://127.0.0.1:3080/")!

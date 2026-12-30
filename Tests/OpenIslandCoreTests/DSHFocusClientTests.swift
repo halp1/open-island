@@ -45,6 +45,7 @@ struct DSHFocusClientTests {
         let peer = try FocusPeer()
         defer { peer.stop() }
         try DSHFocusClient.validateEndpoint(peer.socketURL.path)
+        #expect(try DSHFocusClient.peerProcessID(peer.socketURL.path) == getpid())
         #expect(chmod(peer.socketURL.path, 0o666) == 0)
         #expect(throws: DSHFocusError.unsafeEndpoint) { try DSHFocusClient.validateEndpoint(peer.socketURL.path) }
         #expect(chmod(peer.socketURL.path, 0o600) == 0)

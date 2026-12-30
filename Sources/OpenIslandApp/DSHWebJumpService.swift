@@ -32,11 +32,11 @@ enum DSHWebJumpError: Error, LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .pluginNeedsUpdate: "Update the DSH plugin in Setup, restart DSH Web, and reload its PWA."
+        case .pluginNeedsUpdate: "Update the Open Island plugin in DSH, then restart DSH."
         case .invalidOrigin: "The DSH jump target is not a credential-free local Web origin."
         case .pwaNotInstalled: "Install this DSH Web address as an app in Chrome, then try again."
         case .ambiguousPWA: "More than one installed DSH app matches. Open the intended app before jumping."
-        case .activationFailed: "Could not bring the installed DSH Web app to the front."
+        case .activationFailed: "Could not bring DSH to the front."
         }
     }
 }
@@ -46,11 +46,14 @@ struct DSHWebJumpService {
     typealias RunningAppProvider = @Sendable () -> [URL]
     typealias Activation = @Sendable (URL) throws -> Void
     typealias Focus = @Sendable (DSHWebJumpTarget) throws -> Void
+    typealias DesktopAppProvider = @Sendable (DSHWebJumpTarget) -> URL?
 
     private let installations: InstallationProvider
     private let runningApps: RunningAppProvider
     private let activate: Activation
     private let focus: Focus
+    private let desktopApp: DesktopAppProvider
+    private let activateDesktop: Activation
 
     init(
         installations: @escaping InstallationProvider = Self.installedPWAs,
@@ -58,17 +61,30 @@ struct DSHWebJumpService {
             NSWorkspace.shared.runningApplications.compactMap(\.bundleURL)
         },
         activate: @escaping Activation = Self.activateApplication,
-        focus: @escaping Focus = { try DSHFocusClient.focus($0) }
+        focus: @escaping Focus = { try DSHFocusClient.focus($0) },
+        desktopApp: @escaping DesktopAppProvider = { DSHFocusClient.desktopApplication(serving: $0) },
+        activateDesktop: @escaping Activation = Self.activateDesktopApplication
     ) {
         self.installations = installations
         self.runningApps = runningApps
         self.activate = activate
         self.focus = focus
+        self.desktopApp = desktopApp
+        self.activateDesktop = activateDesktop
     }
 
     func jump(to target: JumpTarget) throws -> String {
         guard let web = target.dshWeb else { throw DSHWebJumpError.pluginNeedsUpdate }
         guard let origin = Self.loopbackOrigin(web.origin) else { throw DSHWebJumpError.invalidOrigin }
+        if let desktop = desktopApp(web) {
+            // Raise first so a closed window can load its client. Select the chat
+            // even if raising fails, then report that failure.
+            let raised = Result { try activateDesktop(desktop) }
+            try Task.checkCancellation()
+            try focus(web)
+            try raised.get()
+            return "Focused the DSH conversation."
+        }
         let matching = installations().filter { $0.origin == origin }
         let runningURLs = Set(runningApps().map { $0.standardizedFileURL })
         let running = matching.filter { runningURLs.contains($0.applicationURL.standardizedFileURL) }
@@ -135,9 +151,22 @@ struct DSHWebJumpService {
             return
         }
         // A cold app launch uses its saved Chrome profile and login state.
+        try open(["-a", url.path])
+        _ = matchingApplication()?.activate(options: [.activateAllWindows])
+        try waitUntilFrontmost(url)
+    }
+
+    /// DSH Desktop hides its main window on close, so activating the process may show
+    /// nothing. Its `dsh://open` link restores, shows and focuses that window.
+    private static func activateDesktopApplication(_ url: URL) throws {
+        try open(["-a", url.path, "dsh://open"])
+        try waitUntilFrontmost(url)
+    }
+
+    private static func open(_ arguments: [String]) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-a", url.path]
+        process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         let completed = DispatchSemaphore(value: 0)
@@ -148,8 +177,6 @@ struct DSHWebJumpService {
             throw DSHWebJumpError.activationFailed
         }
         guard process.terminationStatus == 0 else { throw DSHWebJumpError.activationFailed }
-        _ = matchingApplication()?.activate(options: [.activateAllWindows])
-        try waitUntilFrontmost(url)
     }
 
     private static func waitUntilFrontmost(_ url: URL) throws {

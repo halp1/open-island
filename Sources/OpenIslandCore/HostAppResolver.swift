@@ -12,7 +12,7 @@ public enum HostAppResolver {
         hostAppBundle(startingAt: pid).flatMap { Bundle(url: $0)?.bundleIdentifier }
     }
 
-    private static func hostAppBundle(startingAt pid: pid_t) -> URL? {
+    static func hostAppBundle(startingAt pid: pid_t) -> URL? {
         var pid = pid
         for _ in 0..<20 where pid > 1 {
             if let path = executablePath(of: pid),

@@ -44,6 +44,35 @@ public enum DSHFocusError: Error, LocalizedError, Equatable {
 /// Sends only a session selector to the private local DSH companion.
 /// It never sends an authenticated Web URL, tool command, or approval decision.
 public enum DSHFocusClient {
+    /// The DSH Desktop bundle serving this target, or nil when `dsh web` serves it.
+    public static func desktopApplication(serving target: DSHWebJumpTarget) -> URL? {
+        guard let pid = try? peerProcessID(target.focusSocketPath),
+              let bundle = HostAppResolver.hostAppBundle(startingAt: pid),
+              Bundle(url: bundle)?.bundleIdentifier == "com.deepseek.dsh" else { return nil }
+        return bundle
+    }
+
+    static func peerProcessID(_ path: String) throws -> pid_t {
+        try validateEndpoint(path)
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw DSHFocusError.unavailable }
+        defer { close(fd) }
+        try disableSocketSigPipe(fd)
+        try makeSocketNonBlocking(fd)
+        guard try withUnixSocketAddress(path: path, { Darwin.connect(fd, $0, $1) }) == 0 else {
+            throw DSHFocusError.unavailable
+        }
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 0 else {
+            throw DSHFocusError.unavailable
+        }
+        // The relay holds a silent connection until its timeout, so send a query it can finish.
+        let query = Data("{\"type\":\"focus_status\"}\n".utf8)
+        _ = query.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        return pid
+    }
+
     public static func validateEndpoint(_ path: String) throws {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         let directory = url.deletingLastPathComponent()
